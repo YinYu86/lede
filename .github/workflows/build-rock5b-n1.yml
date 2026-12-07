@@ -1,0 +1,142 @@
+# LEDE 双设备云编译 — ROCK 5B + Phicomm N1
+#
+# 来源：官方 coolsnowwolf/lede 自带的 .github/workflows/openwrt-ci.yml（2026-12-07 核实）
+# 官方原版只有 schedule: cron '0 20 * * *'（每天定时跑）、没有手动触发、
+# 用 make defconfig 编默认配置。这一版是在原版步骤上改的：
+#   1. 加 workflow_dispatch，可在手机 GitHub App 上手动点 Run
+#   2. 加 matrix，两台设备并行编，各用各的 .config
+#   3. 编前把 configs/<设备>.config 拷成 .config 再 make defconfig 刷新
+#
+# 使用方法（等用户的 .config 到手后）：
+#   1. 把用户的 .config 放进本目录的 configs/：
+#        configs/rock5b.config       <- ROCK 5B（rockchip/armv8, radxa_rock-5b）
+#        configs/phicomm-n1.config   <- N1（amlogic/meson, phicomm_n1）
+#      如果用户只发了一个 .config，先问清它是哪个设备的、另一个是否共用，
+#      不要猜着拆成两份。
+#   2. 把本文件拷到 YinYu86/lede 仓库的 .github/workflows/build-rock5b-n1.yml，
+#      configs/ 一起推上去（.config 不要改名、不要放仓库根目录，以免和官方
+#      openwrt-ci.yml 的 make defconfig 互相干扰）。
+#   3. 在仓库 Settings > Actions 里确认 Actions 已启用（fork 后默认是关的），
+#      进 Actions 点 Run workflow，选 master 分支，等两台编完，
+#      在各自 job 的 Artifacts 里下载 firmware。
+#
+# 重要提醒（先跟用户说清，别让他误会）：
+#   - 这条线编的是 LEDE 整机固件，内核是 LEDE 源码自带的版本，
+#     不是正在跑的 7.3.8-S+ 定制内核。7.3.8-S+ 是 flippy 格式的内核包，
+#     走 kernel-7.3.8-Splus 仓库那条线，两条线互不替代。
+#   - 老 .config 跨版本一定有符号被改名/丢弃：make defconfig 会静默刷新，
+#     编完务必对照 buildinfo / .config 核对关键项（目标设备、无线驱动、
+#     FullCone/dae 相关包）还在不在，丢了要补回 .config 再重编。
+#   - 全量编一台在 GitHub runner 上通常要 1-3 小时，两台并行跑，
+#     中途失败看失败 job 的日志，改 .config 或脚本后重跑即可。
+#
+# 状态：草稿，2026-12-07 准备；configs/ 还是空的，等用户发 .config 后填入。
+# 未在 Actions 上实跑过，首次跑以日志为准。
+
+name: Build-ROCK5B-N1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.device }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: rock5b
+            config: configs/rock5b.config
+            artifact: lede-rock5b-firmware
+          - device: phicomm-n1
+            config: configs/phicomm-n1.config
+            artifact: lede-phicomm-n1-firmware
+    steps:
+      - name: Space cleanup and Initialization environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          docker image prune -f
+          sudo -E apt-mark hold grub-efi-amd64-signed
+          sudo -E apt update
+          sudo -E apt -y purge azure-cli* docker* ghc* zulu* llvm* firefox google* dotnet* powershell* openjdk* mysql* php* mongodb* dotnet* snap*
+          sudo -E apt -y full-upgrade
+          sudo -E apt -y install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gcc-multilib g++-multilib gettext genisoimage git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+          sudo -E systemctl daemon-reload
+          sudo -E apt -y autoremove --purge
+          sudo -E apt clean
+          sudo -E timedatectl set-timezone "Asia/Shanghai"
+
+      - name: Checkout LEDE
+        uses: actions/checkout@v4
+
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          swap-storage: true
+
+      - name: Update feeds
+        run: |
+          sed -i 's/#src-git helloworld/src-git helloworld/g' ./feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load custom configuration file
+        run: |
+          test -f "${{ matrix.config }}" || { echo "MISSING CONFIG: ${{ matrix.config }}"; exit 1; }
+          cp "${{ matrix.config }}" .config
+          make defconfig
+          echo "=== target check ==="
+          grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE|DEVICE)' .config || true
+          echo "=== config refreshed by make defconfig; dropped/renamed symbols are in the diff vs the uploaded file ==="
+
+      - name: Download packages
+        run: make download -j16
+
+      - name: Compile firmware
+        run: |
+          make -j$(nproc) || make -j1 V=s
+          echo "======================="
+          echo "Space usage:"
+          echo "======================="
+          df -h
+          echo "======================="
+          du -h --max-depth=1 ./ --exclude=build_dir --exclude=bin
+          du -h --max-depth=1 ./build_dir
+          du -h --max-depth=1 ./bin
+
+      - name: Prepare artifact
+        run: |
+          mkdir -p ./artifact/package
+          mkdir -p ./artifact/buildinfo
+          cp -f .config ./artifact/buildinfo/${{ matrix.device }}.config.used || true
+          rm -rf $(find ./bin/targets/ -type d -name "packages")
+          cp -rf $(find ./bin/packages/ -type f -name "*.ipk") ./artifact/package/
+          cp -rf $(find ./bin/targets/ -type f -name "*.buildinfo" -o -name "*.manifest") ./artifact/buildinfo/
+
+      - name: Upload buildinfo
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.device }}-buildinfo
+          path: ./artifact/buildinfo/
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.device }}-package
+          path: ./artifact/package/
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ./bin/targets/
