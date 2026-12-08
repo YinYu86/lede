@@ -141,7 +141,8 @@ jobs:
             echo "tuic-client: version $TUIC_VER, leaving patch alone"
           fi
 
-      # gnutls gnulib 缺 stdbool.h 修复（2026-12-08 第五次云编译失败后加）：
+      # gnutls gnulib 缺 stdbool.h 修复（2026-12-08 第五次云编译失败后加，
+      # 2026-12-09 Run #7 后系统性扩展）：
       # Run #5 死在 package/feeds/packages/gnutls 3.8.3：gnulib 自带的
       # gl/basename-lgpl.c 在 last_component() 里用了 bool/true/false，
       # 却没有 #include <stdbool.h>，被 aarch64 musl GCC 14.2（默认 gnu17）
@@ -157,21 +158,42 @@ jobs:
       # 反而可能引出别的问题；缺 include 就补 include，是 gnulib 自己的
       # 惯例，任何 C 标准下都管用。libsodium 那次用 -std=gnu17 是因为
       # 上游自己的修复（PR #27123）就是改 flag，情况不同。
-      # 上游状态：实测 3.8.10 的 basename-lgpl.c 仍然缺这行，所以门控放
-      # 宽到 3.8.*；feed 将来升到 3.9+ 时本步自动跳过并打印提醒。
-      # 保护：版本门 + 写完先对同版本源码干跑（patch --dry-run），
-      # 补丁过期能在几秒内发现，不会像 tuic 那样白编几小时才炸；
-      # 万一 quilt 在构建里仍打不上，会在 gnutls prepare 阶段当场报错、
-      # 日志明确，不会静默坏掉。
-      # 扩展（2026-12-09 第六次云编译失败后加）：
+      # 扩展（2026-12-08 Run #6 失败后加）：
       # Run #6 死在同一个包的另一处：gnulib 的 gl/c-ctype.h 缺
       # #include <ctype.h>，isupper/islower 未声明，随后依赖它的包
       # 又报 gnutls/gnutls.h 找不到。c-ctype.h 定义的 c_is* 内联函数
       # 本身也用了 bool/true/false，所以 <stdbool.h> 一并补上（bool
       # 平时由 config.h 提供，头文件自己带上才不依赖调用链）。
       # 同样两个副本：lib 编 gl/，certtool 编 src/gl/。
-      # 新增 hunk 的锚点只用 3.8.3/3.8.11 共有的行（#ifndef/#define
-      # 守卫），两个版本都能打上；干跑校验仍按实际 feed 版本走。
+      # 系统性扩展（2026-12-09 Run #7 失败后加）：
+      # Run #7 死在 gnulib 的 gl/cloexec.c / gl/cloexec.h（cloexec.h:28、
+      # cloexec.c:39，unknown type name 'bool'）。教训：这不是单个文件
+      # 的问题——gnulib 缺 stdbool.h 是系统性的，Run #5 basename-lgpl、
+      # Run #6 c-ctype、Run #7 cloexec，每轮换一个文件挂。本地用
+      # “强制 config.h 定义 HAVE_C_BOOL”的办法复现了该条件（正常
+      # configure 下 config.h 会代填 bool，所以本地默认编不出这个错），
+      # 在该条件下实测编译，枚举出全部会炸的编译单元，040 一次性扩到
+      # 22 个文件（gl/ 与 src/gl/ 双拷贝都覆盖）：
+      #   basename-lgpl.c、c-ctype.h（已有的）、cloexec.h、cloexec.c、
+      #   dirname.h、dirname-lgpl.c、gl_list.h、gl_anylinked_list2.h、
+      #   stdckdint.in.h（生成 stdckdint.h 的模板，malloca/xmalloc 经
+      #   ckd_add 宏用 bool）、stripslash.c、close-stream.c、gl_xlist.h、
+      #   parse-datetime.h、parse-datetime.y、time_rz.c。
+      # 只经头文件间接受影响的单元（c-strcasecmp/c-strncasecmp 经
+      # c-ctype.h、gl_linked_list/gl_linkedhash_list 经 gl_list.h、
+      # xmalloc 经 stdckdint.h、lib/ 的 decoding/element/parser_aux
+      # 经 c-ctype.h）不另打补丁，头文件修好即覆盖；强制条件下重编
+      # gl/src/gl/lib/src 零 bool 报错验证。
+      # 041（仅 3.8.3）：gl/hash.h、gl/hash.c（双拷贝）、src/gl/nstrftime.c。
+      # 这三个文件在 3.8.11 已不存在（hash 模块改名 hash-pjw-bare 且不
+      # 用 bool；nstrftime.c 被移除），所以 041 只在版本为 3.8.3 时才
+      # 写、才干跑；3.8.11 只用 040（已对 3.8.11 原始源码干跑通过）。
+      # 上游状态：实测 3.8.10/3.8.11 的这些文件仍然缺这行，所以门控放
+      # 宽到 3.8.*；feed 将来升到 3.9+ 时本步自动跳过并打印提醒。
+      # 保护：版本门 + 写完先对同版本源码干跑（patch --dry-run），
+      # 补丁过期能在几秒内发现，不会像 tuic 那样白编几小时才炸；
+      # 万一 quilt 在构建里仍打不上，会在 gnutls prepare 阶段当场报错、
+      # 日志明确，不会静默坏掉。
       - name: Patch gnutls (gnulib includes)
         run: |
           GNUTLS_MK=package/feeds/packages/gnutls/Makefile
@@ -187,18 +209,7 @@ jobs:
           cat > "$PATCH_DIR/040-gnulib-stdbool.patch" <<'PATCH_EOF'
           diff -ruN orig/gnutls-3.8.3/gl/basename-lgpl.c patched/gnutls-3.8.3/gl/basename-lgpl.c
           --- a/gl/basename-lgpl.c	2024-01-16 09:15:15.000000000 +0000
-          +++ b/gl/basename-lgpl.c	2026-12-08 12:49:02.146495124 +0000
-          @@ -22,6 +22,7 @@
-           #include "basename-lgpl.h"
-           
-           #include <string.h>
-          +#include <stdbool.h>
-           
-           #include "filename.h"
-           
-          diff -ruN orig/gnutls-3.8.3/src/gl/basename-lgpl.c patched/gnutls-3.8.3/src/gl/basename-lgpl.c
-          --- a/src/gl/basename-lgpl.c	2024-01-16 09:16:14.000000000 +0000
-          +++ b/src/gl/basename-lgpl.c	2026-12-08 12:49:02.146602935 +0000
+          +++ b/gl/basename-lgpl.c	2026-12-08 19:57:59.439046199 +0000
           @@ -22,6 +22,7 @@
            #include "basename-lgpl.h"
            
@@ -209,34 +220,346 @@ jobs:
            
           diff -ruN orig/gnutls-3.8.3/gl/c-ctype.h patched/gnutls-3.8.3/gl/c-ctype.h
           --- a/gl/c-ctype.h	2024-01-16 09:15:15.000000000 +0000
-          +++ b/gl/c-ctype.h	2026-12-08 16:28:23.000000000 +0000
-          @@ -23,2 +23,4 @@
+          +++ b/gl/c-ctype.h	2026-12-08 19:57:59.444764334 +0000
+          @@ -22,6 +22,8 @@
+           
            #ifndef C_CTYPE_H
            #define C_CTYPE_H
           +#include <ctype.h>
           +#include <stdbool.h>
+           
+           #ifndef _GL_INLINE_HEADER_BEGIN
+            #error "Please include config.h first."
+          diff -ruN orig/gnutls-3.8.3/gl/cloexec.c patched/gnutls-3.8.3/gl/cloexec.c
+          --- a/gl/cloexec.c	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/cloexec.c	2026-12-08 19:57:59.451224693 +0000
+          @@ -20,6 +20,7 @@
+           #include <config.h>
+           
+           #include "cloexec.h"
+          +#include <stdbool.h>
+           
+           #include <errno.h>
+           #include <fcntl.h>
+          diff -ruN orig/gnutls-3.8.3/gl/cloexec.h patched/gnutls-3.8.3/gl/cloexec.h
+          --- a/gl/cloexec.h	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/cloexec.h	2026-12-08 19:57:59.451110672 +0000
+          @@ -25,6 +25,8 @@
+              open or pipe2 that accept flags like O_CLOEXEC to create DESC
+              non-inheritable in the first place.  */
+           
+          +#include <stdbool.h>
+          +
+           int set_cloexec_flag (int desc, bool value);
+           
+           /* Duplicates a file handle FD, while marking the copy to be closed
+          diff -ruN orig/gnutls-3.8.3/gl/dirname-lgpl.c patched/gnutls-3.8.3/gl/dirname-lgpl.c
+          --- a/gl/dirname-lgpl.c	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/dirname-lgpl.c	2026-12-08 19:57:59.476929835 +0000
+          @@ -19,6 +19,7 @@
+           #include <config.h>
+           
+           #include "dirname.h"
+          +#include <stdbool.h>
+           
+           #include <stdlib.h>
+           #include <string.h>
+          diff -ruN orig/gnutls-3.8.3/gl/dirname.h patched/gnutls-3.8.3/gl/dirname.h
+          --- a/gl/dirname.h	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/dirname.h	2026-12-08 19:57:59.476847851 +0000
+          @@ -20,6 +20,7 @@
+           # define DIRNAME_H_ 1
+           
+           # include <stdlib.h>
+          +# include <stdbool.h>
+           # include "filename.h"
+           # include "basename-lgpl.h"
+           
+          diff -ruN orig/gnutls-3.8.3/gl/gl_anylinked_list2.h patched/gnutls-3.8.3/gl/gl_anylinked_list2.h
+          --- a/gl/gl_anylinked_list2.h	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/gl_anylinked_list2.h	2026-12-08 19:57:59.462858960 +0000
+          @@ -17,6 +17,8 @@
+           
+           /* Common code of gl_linked_list.c and gl_linkedhash_list.c.  */
+           
+          +#include <stdbool.h>
+          +
+           /* If the symbol SIGNAL_SAFE_LIST is defined, the code is compiled in such
+              a way that a gl_list_t data structure may be used from within a signal
+              handler.  The operations allowed in the signal handler are:
+          diff -ruN orig/gnutls-3.8.3/gl/gl_list.h patched/gnutls-3.8.3/gl/gl_list.h
+          --- a/gl/gl_list.h	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/gl_list.h	2026-12-08 19:57:59.456913453 +0000
+          @@ -19,6 +19,7 @@
+           #define _GL_LIST_H
+           
+           #include <stddef.h>
+          +#include <stdbool.h>
+           
+           #ifndef _GL_INLINE_HEADER_BEGIN
+            #error "Please include config.h first."
+          diff -ruN orig/gnutls-3.8.3/gl/stdckdint.in.h patched/gnutls-3.8.3/gl/stdckdint.in.h
+          --- a/gl/stdckdint.in.h	2024-01-16 09:15:16.000000000 +0000
+          +++ b/gl/stdckdint.in.h	2026-12-08 19:57:59.463266632 +0000
+          @@ -19,6 +19,7 @@
+           #define _GL_STDCKDINT_H
+           
+           #include "intprops-internal.h"
+          +#include <stdbool.h>
+           
+           /* Store into *R the low-order bits of A + B, A - B, A * B, respectively.
+              Return 1 if the result overflows, 0 otherwise.
+          diff -ruN orig/gnutls-3.8.3/gl/stripslash.c patched/gnutls-3.8.3/gl/stripslash.c
+          --- a/gl/stripslash.c	2024-01-16 09:15:16.000000000 +0000
+          +++ b/gl/stripslash.c	2026-12-08 19:57:59.476998598 +0000
+          @@ -19,6 +19,7 @@
+           #include <config.h>
+           
+           #include "dirname.h"
+          +#include <stdbool.h>
+           
+           /* Remove trailing slashes from FILE.  Return true if a trailing slash
+              was removed.  This is useful when using file name completion from a
+          diff -ruN orig/gnutls-3.8.3/src/gl/basename-lgpl.c patched/gnutls-3.8.3/src/gl/basename-lgpl.c
+          --- a/src/gl/basename-lgpl.c	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/basename-lgpl.c	2026-12-08 19:57:59.445726568 +0000
+          @@ -22,6 +22,7 @@
+           #include "basename-lgpl.h"
+           
+           #include <string.h>
+          +#include <stdbool.h>
+           
+           #include "filename.h"
+           
           diff -ruN orig/gnutls-3.8.3/src/gl/c-ctype.h patched/gnutls-3.8.3/src/gl/c-ctype.h
           --- a/src/gl/c-ctype.h	2024-01-16 09:16:14.000000000 +0000
-          +++ b/src/gl/c-ctype.h	2026-12-08 16:28:23.000000000 +0000
-          @@ -23,2 +23,4 @@
+          +++ b/src/gl/c-ctype.h	2026-12-08 19:57:59.450776089 +0000
+          @@ -22,6 +22,8 @@
+           
            #ifndef C_CTYPE_H
            #define C_CTYPE_H
           +#include <ctype.h>
           +#include <stdbool.h>
+           
+           #ifndef _GL_INLINE_HEADER_BEGIN
+            #error "Please include config.h first."
+          diff -ruN orig/gnutls-3.8.3/src/gl/cloexec.c patched/gnutls-3.8.3/src/gl/cloexec.c
+          --- a/src/gl/cloexec.c	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/cloexec.c	2026-12-08 19:57:59.463441154 +0000
+          @@ -20,6 +20,7 @@
+           #include <config.h>
+           
+           #include "cloexec.h"
+          +#include <stdbool.h>
+           
+           #include <errno.h>
+           #include <fcntl.h>
+          diff -ruN orig/gnutls-3.8.3/src/gl/cloexec.h patched/gnutls-3.8.3/src/gl/cloexec.h
+          --- a/src/gl/cloexec.h	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/cloexec.h	2026-12-08 19:57:59.463368605 +0000
+          @@ -25,6 +25,8 @@
+              open or pipe2 that accept flags like O_CLOEXEC to create DESC
+              non-inheritable in the first place.  */
+           
+          +#include <stdbool.h>
+          +
+           int set_cloexec_flag (int desc, bool value);
+           
+           /* Duplicates a file handle FD, while marking the copy to be closed
+          diff -ruN orig/gnutls-3.8.3/src/gl/close-stream.c patched/gnutls-3.8.3/src/gl/close-stream.c
+          --- a/src/gl/close-stream.c	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/close-stream.c	2026-12-08 19:57:59.477179499 +0000
+          @@ -18,6 +18,7 @@
+           #include <config.h>
+           
+           #include "close-stream.h"
+          +#include <stdbool.h>
+           
+           #include <errno.h>
+           
+          diff -ruN orig/gnutls-3.8.3/src/gl/gl_anylinked_list2.h patched/gnutls-3.8.3/src/gl/gl_anylinked_list2.h
+          --- a/src/gl/gl_anylinked_list2.h	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/gl_anylinked_list2.h	2026-12-08 19:57:59.476363574 +0000
+          @@ -17,6 +17,8 @@
+           
+           /* Common code of gl_linked_list.c and gl_linkedhash_list.c.  */
+           
+          +#include <stdbool.h>
+          +
+           /* If the symbol SIGNAL_SAFE_LIST is defined, the code is compiled in such
+              a way that a gl_list_t data structure may be used from within a signal
+              handler.  The operations allowed in the signal handler are:
+          diff -ruN orig/gnutls-3.8.3/src/gl/gl_list.h patched/gnutls-3.8.3/src/gl/gl_list.h
+          --- a/src/gl/gl_list.h	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/gl_list.h	2026-12-08 19:57:59.469085397 +0000
+          @@ -19,6 +19,7 @@
+           #define _GL_LIST_H
+           
+           #include <stddef.h>
+          +#include <stdbool.h>
+           
+           #ifndef _GL_INLINE_HEADER_BEGIN
+            #error "Please include config.h first."
+          diff -ruN orig/gnutls-3.8.3/src/gl/gl_xlist.h patched/gnutls-3.8.3/src/gl/gl_xlist.h
+          --- a/src/gl/gl_xlist.h	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/gl_xlist.h	2026-12-08 19:57:59.482347809 +0000
+          @@ -20,6 +20,7 @@
+           
+           #include "gl_list.h"
+           #include "xalloc.h"
+          +#include <stdbool.h>
+           
+           #ifndef _GL_INLINE_HEADER_BEGIN
+            #error "Please include config.h first."
+          diff -ruN orig/gnutls-3.8.3/src/gl/parse-datetime.h patched/gnutls-3.8.3/src/gl/parse-datetime.h
+          --- a/src/gl/parse-datetime.h	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/parse-datetime.h	2026-12-08 19:57:59.482606437 +0000
+          @@ -17,6 +17,7 @@
+              along with this program.  If not, see <https://www.gnu.org/licenses/>.  */
+           
+           #include <time.h>
+          +#include <stdbool.h>
+           
+           bool parse_datetime (struct timespec *restrict,
+                                char const *, struct timespec const *);
+          diff -ruN orig/gnutls-3.8.3/src/gl/parse-datetime.y patched/gnutls-3.8.3/src/gl/parse-datetime.y
+          --- a/src/gl/parse-datetime.y	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/parse-datetime.y	2026-12-08 19:57:59.490105105 +0000
+          @@ -57,6 +57,7 @@
+           #include <stdio.h>
+           #include <stdlib.h>
+           #include <string.h>
+          +#include <stdbool.h>
+           
+           #include "gettext.h"
+           
+          diff -ruN orig/gnutls-3.8.3/src/gl/stdckdint.in.h patched/gnutls-3.8.3/src/gl/stdckdint.in.h
+          --- a/src/gl/stdckdint.in.h	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/stdckdint.in.h	2026-12-08 19:57:59.476743535 +0000
+          @@ -19,6 +19,7 @@
+           #define _GL_STDCKDINT_H
+           
+           #include "intprops-internal.h"
+          +#include <stdbool.h>
+           
+           /* Store into *R the low-order bits of A + B, A - B, A * B, respectively.
+              Return 1 if the result overflows, 0 otherwise.
+          diff -ruN orig/gnutls-3.8.3/src/gl/time_rz.c patched/gnutls-3.8.3/src/gl/time_rz.c
+          --- a/src/gl/time_rz.c	2024-01-16 09:16:17.000000000 +0000
+          +++ b/src/gl/time_rz.c	2026-12-08 19:57:59.495683019 +0000
+          @@ -25,6 +25,7 @@
+           #include <config.h>
+           
+           #include <time.h>
+          +#include <stdbool.h>
+           
+           #include <errno.h>
+           #include <stddef.h>
           PATCH_EOF
+          if [ "$GNUTLS_VER" = "3.8.3" ]; then
+            cat > "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" <<'PATCH041_EOF'
+          diff -ruN orig/gnutls-3.8.3/gl/hash.c patched/gnutls-3.8.3/gl/hash.c
+          --- a/gl/hash.c	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/hash.c	2026-12-08 19:57:59.507784658 +0000
+          @@ -25,6 +25,7 @@
+           #include <config.h>
+           
+           #include "hash.h"
+          +#include <stdbool.h>
+           
+           #include "bitrotate.h"
+           #include "xalloc-oversized.h"
+          diff -ruN orig/gnutls-3.8.3/gl/hash.h patched/gnutls-3.8.3/gl/hash.h
+          --- a/gl/hash.h	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/hash.h	2026-12-08 19:57:59.501791490 +0000
+          @@ -25,6 +25,7 @@
+           # define HASH_H_
+           
+           # include <stdio.h>
+          +# include <stdbool.h>
+           
+           # ifdef __cplusplus
+           extern "C" {
+          diff -ruN orig/gnutls-3.8.3/src/gl/hash.c patched/gnutls-3.8.3/src/gl/hash.c
+          --- a/src/gl/hash.c	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/hash.c	2026-12-08 19:57:59.519004252 +0000
+          @@ -25,6 +25,7 @@
+           #include <config.h>
+           
+           #include "hash.h"
+          +#include <stdbool.h>
+           
+           #include "bitrotate.h"
+           #include "xalloc-oversized.h"
+          diff -ruN orig/gnutls-3.8.3/src/gl/hash.h patched/gnutls-3.8.3/src/gl/hash.h
+          --- a/src/gl/hash.h	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/hash.h	2026-12-08 19:57:59.513882292 +0000
+          @@ -25,6 +25,7 @@
+           # define HASH_H_
+           
+           # include <stdio.h>
+          +# include <stdbool.h>
+           
+           # ifdef __cplusplus
+           extern "C" {
+          diff -ruN orig/gnutls-3.8.3/src/gl/nstrftime.c patched/gnutls-3.8.3/src/gl/nstrftime.c
+          --- a/src/gl/nstrftime.c	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/nstrftime.c	2026-12-08 19:57:59.524286773 +0000
+          @@ -34,6 +34,7 @@
+           #include <ctype.h>
+           #include <errno.h>
+           #include <time.h>
+          +#include <stdbool.h>
+           
+           #if HAVE_TZNAME && !HAVE_DECL_TZNAME
+           extern char *tzname[];
+          PATCH041_EOF
+            echo "gnutls: 041-gnulib-stdbool-3.8.3-only.patch written (hash/nstrftime, 3.8.3 only)"
+          else
+            echo "gnutls: version $GNUTLS_VER, skipping 041 (hash.h/hash.c/nstrftime.c absent since 3.8.11)"
+          fi
           grep -q '#include <stdbool.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete"; exit 1; }
           grep -q '#include <ctype.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete (no ctype.h)"; exit 1; }
-          grep -q '^--- a/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: gl hunk missing"; exit 1; }
-          grep -q '^--- a/src/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: src/gl hunk missing"; exit 1; }
-          grep -q '^--- a/gl/c-ctype.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: gl c-ctype hunk missing"; exit 1; }
-          grep -q '^--- a/src/gl/c-ctype.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: src/gl c-ctype hunk missing"; exit 1; }
+          grep -q '^--- a/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/basename-lgpl.c"; exit 1; }
+          grep -q '^--- a/gl/c-ctype.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/c-ctype.h"; exit 1; }
+          grep -q '^--- a/gl/cloexec.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/cloexec.c"; exit 1; }
+          grep -q '^--- a/gl/cloexec.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/cloexec.h"; exit 1; }
+          grep -q '^--- a/gl/dirname-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/dirname-lgpl.c"; exit 1; }
+          grep -q '^--- a/gl/dirname.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/dirname.h"; exit 1; }
+          grep -q '^--- a/gl/gl_anylinked_list2.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/gl_anylinked_list2.h"; exit 1; }
+          grep -q '^--- a/gl/gl_list.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/gl_list.h"; exit 1; }
+          grep -q '^--- a/gl/stdckdint.in.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/stdckdint.in.h"; exit 1; }
+          grep -q '^--- a/gl/stripslash.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/stripslash.c"; exit 1; }
+          grep -q '^--- a/src/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/basename-lgpl.c"; exit 1; }
+          grep -q '^--- a/src/gl/c-ctype.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/c-ctype.h"; exit 1; }
+          grep -q '^--- a/src/gl/cloexec.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/cloexec.c"; exit 1; }
+          grep -q '^--- a/src/gl/cloexec.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/cloexec.h"; exit 1; }
+          grep -q '^--- a/src/gl/close-stream.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/close-stream.c"; exit 1; }
+          grep -q '^--- a/src/gl/gl_anylinked_list2.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/gl_anylinked_list2.h"; exit 1; }
+          grep -q '^--- a/src/gl/gl_list.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/gl_list.h"; exit 1; }
+          grep -q '^--- a/src/gl/gl_xlist.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/gl_xlist.h"; exit 1; }
+          grep -q '^--- a/src/gl/parse-datetime.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/parse-datetime.h"; exit 1; }
+          grep -q '^--- a/src/gl/parse-datetime.y' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/parse-datetime.y"; exit 1; }
+          grep -q '^--- a/src/gl/stdckdint.in.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/stdckdint.in.h"; exit 1; }
+          grep -q '^--- a/src/gl/time_rz.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: src/gl/time_rz.c"; exit 1; }
+          if [ -f "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" ]; then
+          grep -q '^--- a/gl/hash.c' "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" || { echo "PATCH FAIL: 041 hunk missing: gl/hash.c"; exit 1; }
+          grep -q '^--- a/gl/hash.h' "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" || { echo "PATCH FAIL: 041 hunk missing: gl/hash.h"; exit 1; }
+          grep -q '^--- a/src/gl/hash.c' "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" || { echo "PATCH FAIL: 041 hunk missing: src/gl/hash.c"; exit 1; }
+          grep -q '^--- a/src/gl/hash.h' "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" || { echo "PATCH FAIL: 041 hunk missing: src/gl/hash.h"; exit 1; }
+          grep -q '^--- a/src/gl/nstrftime.c' "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" || { echo "PATCH FAIL: 041 hunk missing: src/gl/nstrftime.c"; exit 1; }
+          fi
           test -f "feeds/packages/libs/gnutls/patches/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch not visible at feed source path (feeds install symlink broken?)"; exit 1; }
           GNUTLS_URL=$(grep '^PKG_SOURCE_URL:=' "$GNUTLS_MK" | cut -d= -f2- | tr -d ' ')
           TMPD=$(mktemp -d)
           if curl -fsSL --max-time 120 -o "$TMPD/gnutls-$GNUTLS_VER.tar.xz" "$GNUTLS_URL/gnutls-$GNUTLS_VER.tar.xz"; then
             tar xf "$TMPD/gnutls-$GNUTLS_VER.tar.xz" -C "$TMPD"
-            (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/040-gnulib-stdbool.patch") || { echo "PATCH FAIL: dry-run against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
-            echo "gnutls: dry-run against $GNUTLS_VER source OK"
+            (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/040-gnulib-stdbool.patch") || { echo "PATCH FAIL: dry-run 040 against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
+            echo "gnutls: dry-run 040 against $GNUTLS_VER source OK"
+            if [ -f "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" ]; then
+              (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch") || { echo "PATCH FAIL: dry-run 041 against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
+              echo "gnutls: dry-run 041 against $GNUTLS_VER source OK"
+            fi
           else
             echo "gnutls: WARNING: could not download source tarball for dry-run, skipping dry-run (build will apply the patch)"
           fi
