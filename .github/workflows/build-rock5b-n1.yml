@@ -90,6 +90,30 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      # libsodium 定点修补（2026-12-08 首次云编译失败后加）：
+      # LEDE 的 packages feed（coolsnowwolf/packages）还停在 libsodium 1.0.18，
+      # 且没有上游的 GCC15/C23 修复。新工具链下 autoreconf 重新生成的
+      # configure 会选定 -DTLS=thread_local，但实际编译不认 thread_local，
+      # 在 randombytes_internal_random.c 炸
+      # "unknown type name 'thread_local'"（openwrt/packages issue #27122）。
+      # 这里镜像上游修复 openwrt/packages 7814960a（PR #27123）：
+      # 给该包 Makefile 加一行 TARGET_CFLAGS += -std=gnu17。
+      # 等效补丁存档见 lede-ci/patches/0001-libsodium-force-std-gnu17.patch。
+      # 幂等：LEDE 以后若同步了这个修复，本步 grep 到已有 gnu17 会自动跳过；
+      # 插入失败会当场 exit 1，不再白编 3 小时。
+      - name: Patch libsodium (force -std=gnu17)
+        run: |
+          SODIUM_MK=feeds/packages/libs/libsodium/Makefile
+          test -f "$SODIUM_MK" || { echo "PATCH FAIL: $SODIUM_MK not found"; exit 1; }
+          if grep -q 'std=gnu17' "$SODIUM_MK"; then
+            echo "libsodium: -std=gnu17 already present, skip patch"
+          else
+            sed -i '/^CONFIGURE_ARGS+=/i TARGET_CFLAGS += -std=gnu17' "$SODIUM_MK"
+            grep -q '^TARGET_CFLAGS += -std=gnu17' "$SODIUM_MK" || { echo "PATCH FAIL: insertion did not land"; exit 1; }
+            echo "libsodium: patched, forced -std=gnu17"
+          fi
+          grep -n 'PKG_VERSION\|std=gnu17' "$SODIUM_MK"
+
       - name: Load custom configuration file
         run: |
           test -f "${{ matrix.config }}" || { echo "MISSING CONFIG: ${{ matrix.config }}"; exit 1; }
