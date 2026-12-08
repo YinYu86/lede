@@ -188,6 +188,34 @@ jobs:
       # 这三个文件在 3.8.11 已不存在（hash 模块改名 hash-pjw-bare 且不
       # 用 bool；nstrftime.c 被移除），所以 041 只在版本为 3.8.3 时才
       # 写、才干跑；3.8.11 只用 040（已对 3.8.11 原始源码干跑通过）。
+      # static_assert 扩展（2026-12-09 Run #8 失败后加）：
+      # Run #8 死在同一个包的又一处：gnulib 的 gl/malloca.c:42
+      # static_assert (2 * sa_alignment_max - 1 <= (small_t) -1)，
+      # "expected declaration specifiers or '...' before numeric
+      # constant"。这回不是缺 stdbool.h——040/041 的 bool 扫补已
+      # 生效（本轮零 unknown type name 'bool'），而是 static_assert
+      # 本身没人提供：malloca.c 只靠 config.h 在 HAVE_C_STATIC_ASSERT
+      # 未定义时 #include <assert.h> 来提供它；CI 的 config.h 里
+      # HAVE_C_STATIC_ASSERT 被定义了（与 HAVE_C_BOOL 同理，bool 报错
+      # 已证明；本地 GCC 14.2 + musl + feed 参数配不出这个 config.h，
+      # 触发条件仍未解开），于是 config.h 跳过这一步，static_assert
+      # 成了未声明标识符。本地用“强制 config.h 定义
+      # HAVE_C_STATIC_ASSERT”的办法原样复现了报错（上一轮只强制了
+      # HAVE_C_BOOL，所以 malloca.c 没测出来——这是上一轮验证的盲点，
+      # 本轮强制双 define 重新全扫才抓到）。
+      # 042 一次性覆盖全部直接用 static_assert 的文件（gl/ 与 src/gl/
+      # 双拷贝）：malloca.c、rawmemchr.c、parse-datetime.y（.y，生成
+      # 的 .c 随 bison 重编一起带上）、vasnprintf.c、strerror.c、
+      # stat-w32.c。后三个在本次配置下是条件编译/非活跃分支，照样补
+      # 上（同一种缺陷、零风险，防 aarch64 下条件不同再炸一轮）。
+      # 做法不是改断言本身，而是在 #include <config.h> 后补
+      # #include <assert.h>，再加一道守卫：static_assert 仍未定义且
+      # 不在 C23 模式时，把它定义为 _Static_assert。C11+ 下 musl 的
+      # assert.h 已提供，无事发生；C99 下靠这道守卫兜底；C23 下
+      # static_assert 已是关键字，守卫不触发。强制双 define 条件下
+      # gl/src/gl/lib/src 全编通过（libgnutls.so 与 certtool 均生
+      # 成），正常 config.h 下全编同样通过。042 对 3.8.3 与 3.8.11
+      # 干跑都通过（零 fuzz），所以不分版本，两个版本都写、都干跑。
       # 上游状态：实测 3.8.10/3.8.11 的这些文件仍然缺这行，所以门控放
       # 宽到 3.8.*；feed 将来升到 3.9+ 时本步自动跳过并打印提醒。
       # 保护：版本门 + 写完先对同版本源码干跑（patch --dry-run），
@@ -518,6 +546,209 @@ jobs:
           else
             echo "gnutls: version $GNUTLS_VER, skipping 041 (hash.h/hash.c/nstrftime.c absent since 3.8.11)"
           fi
+          cat > "$PATCH_DIR/042-gnulib-static-assert.patch" <<'PATCH042_EOF'
+          diff -ruN orig/gnutls-3.8.3/gl/malloca.c patched/gnutls-3.8.3/gl/malloca.c
+          --- a/gl/malloca.c	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/malloca.c	2026-12-08 23:36:07.888298621 +0000
+          @@ -18,6 +18,16 @@
+           #define _GL_USE_STDLIB_ALLOC 1
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           /* Specification.  */
+           #include "malloca.h"
+           
+          diff -ruN orig/gnutls-3.8.3/gl/rawmemchr.c patched/gnutls-3.8.3/gl/rawmemchr.c
+          --- a/gl/rawmemchr.c	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/rawmemchr.c	2026-12-08 23:36:07.889017109 +0000
+          @@ -16,6 +16,16 @@
+           
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           /* Specification.  */
+           #include <string.h>
+           
+          diff -ruN orig/gnutls-3.8.3/gl/stat-w32.c patched/gnutls-3.8.3/gl/stat-w32.c
+          --- a/gl/stat-w32.c	2024-01-16 09:15:16.000000000 +0000
+          +++ b/gl/stat-w32.c	2026-12-08 23:36:07.939731520 +0000
+          @@ -18,6 +18,16 @@
+           
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           #if defined _WIN32 && ! defined __CYGWIN__
+           
+           /* Attempt to make <windows.h> define FILE_ID_INFO.
+          diff -ruN orig/gnutls-3.8.3/gl/vasnprintf.c patched/gnutls-3.8.3/gl/vasnprintf.c
+          --- a/gl/vasnprintf.c	2024-01-16 09:15:16.000000000 +0000
+          +++ b/gl/vasnprintf.c	2026-12-08 23:36:07.936120804 +0000
+          @@ -61,6 +61,16 @@
+           # include <config.h>
+           #endif
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           /* As of GCC 11.2.1, gcc -Wanalyzer-too-complex reports that main's
+              use of CHECK macros expands to code that is too complicated for gcc
+              -fanalyzer.  Suppress the resulting bogus warnings.  */
+          diff -ruN orig/gnutls-3.8.3/src/gl/malloca.c patched/gnutls-3.8.3/src/gl/malloca.c
+          --- a/src/gl/malloca.c	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/malloca.c	2026-12-08 23:36:07.888760984 +0000
+          @@ -18,6 +18,16 @@
+           #define _GL_USE_STDLIB_ALLOC 1
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           /* Specification.  */
+           #include "malloca.h"
+           
+          diff -ruN orig/gnutls-3.8.3/src/gl/parse-datetime.y patched/gnutls-3.8.3/src/gl/parse-datetime.y
+          --- a/src/gl/parse-datetime.y	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/parse-datetime.y	2026-12-08 23:36:07.934218180 +0000
+          @@ -33,6 +33,16 @@
+           
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           #include "parse-datetime.h"
+           
+           #include "idx.h"
+          diff -ruN orig/gnutls-3.8.3/src/gl/rawmemchr.c patched/gnutls-3.8.3/src/gl/rawmemchr.c
+          --- a/src/gl/rawmemchr.c	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/rawmemchr.c	2026-12-08 23:36:07.933493102 +0000
+          @@ -16,6 +16,16 @@
+           
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           /* Specification.  */
+           #include <string.h>
+           
+          diff -ruN orig/gnutls-3.8.3/src/gl/stat-w32.c patched/gnutls-3.8.3/src/gl/stat-w32.c
+          --- a/src/gl/stat-w32.c	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/stat-w32.c	2026-12-08 23:36:07.940017208 +0000
+          @@ -18,6 +18,16 @@
+           
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           #if defined _WIN32 && ! defined __CYGWIN__
+           
+           /* Attempt to make <windows.h> define FILE_ID_INFO.
+          diff -ruN orig/gnutls-3.8.3/src/gl/strerror.c patched/gnutls-3.8.3/src/gl/strerror.c
+          --- a/src/gl/strerror.c	2024-01-16 09:16:15.000000000 +0000
+          +++ b/src/gl/strerror.c	2026-12-08 23:36:07.939585531 +0000
+          @@ -17,6 +17,16 @@
+           
+           #include <config.h>
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           /* Specification.  */
+           #include <string.h>
+           
+          diff -ruN orig/gnutls-3.8.3/src/gl/vasnprintf.c patched/gnutls-3.8.3/src/gl/vasnprintf.c
+          --- a/src/gl/vasnprintf.c	2024-01-16 09:16:17.000000000 +0000
+          +++ b/src/gl/vasnprintf.c	2026-12-08 23:36:07.938138190 +0000
+          @@ -61,6 +61,16 @@
+           # include <config.h>
+           #endif
+           
+          +/* static_assert is provided by <assert.h> in C11 and later, but musl's
+          +   <assert.h> does not define it in C99 mode, and config.h skips the
+          +   <assert.h> include entirely when HAVE_C_STATIC_ASSERT is defined
+          +   (LEDE Runs #5/#7/#8: gnutls 3.8.3 vs GCC 14 + musl).  Fall back to the
+          +   C11 keyword so this file does not depend on either.  */
+          +#include <assert.h>
+          +#if !defined static_assert && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# define static_assert _Static_assert
+          +#endif
+          +
+           /* As of GCC 11.2.1, gcc -Wanalyzer-too-complex reports that main's
+              use of CHECK macros expands to code that is too complicated for gcc
+              -fanalyzer.  Suppress the resulting bogus warnings.  */
+          PATCH042_EOF
+          echo "gnutls: 042-gnulib-static-assert.patch written (malloca/rawmemchr/parse-datetime/vasnprintf/strerror/stat-w32, 3.8.3 and 3.8.11)"
           grep -q '#include <stdbool.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete"; exit 1; }
           grep -q '#include <ctype.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete (no ctype.h)"; exit 1; }
           grep -q '^--- a/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/basename-lgpl.c"; exit 1; }
@@ -549,6 +780,16 @@ jobs:
           grep -q '^--- a/src/gl/hash.h' "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" || { echo "PATCH FAIL: 041 hunk missing: src/gl/hash.h"; exit 1; }
           grep -q '^--- a/src/gl/nstrftime.c' "$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch" || { echo "PATCH FAIL: 041 hunk missing: src/gl/nstrftime.c"; exit 1; }
           fi
+          grep -q '^--- a/gl/malloca.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: gl/malloca.c"; exit 1; }
+          grep -q '^--- a/gl/rawmemchr.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: gl/rawmemchr.c"; exit 1; }
+          grep -q '^--- a/gl/stat-w32.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: gl/stat-w32.c"; exit 1; }
+          grep -q '^--- a/gl/vasnprintf.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: gl/vasnprintf.c"; exit 1; }
+          grep -q '^--- a/src/gl/malloca.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/malloca.c"; exit 1; }
+          grep -q '^--- a/src/gl/parse-datetime.y' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/parse-datetime.y"; exit 1; }
+          grep -q '^--- a/src/gl/rawmemchr.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/rawmemchr.c"; exit 1; }
+          grep -q '^--- a/src/gl/stat-w32.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/stat-w32.c"; exit 1; }
+          grep -q '^--- a/src/gl/strerror.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/strerror.c"; exit 1; }
+          grep -q '^--- a/src/gl/vasnprintf.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/vasnprintf.c"; exit 1; }
           test -f "feeds/packages/libs/gnutls/patches/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch not visible at feed source path (feeds install symlink broken?)"; exit 1; }
           GNUTLS_URL=$(grep '^PKG_SOURCE_URL:=' "$GNUTLS_MK" | cut -d= -f2- | tr -d ' ')
           TMPD=$(mktemp -d)
@@ -560,11 +801,13 @@ jobs:
               (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/041-gnulib-stdbool-3.8.3-only.patch") || { echo "PATCH FAIL: dry-run 041 against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
               echo "gnutls: dry-run 041 against $GNUTLS_VER source OK"
             fi
+            (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/042-gnulib-static-assert.patch") || { echo "PATCH FAIL: dry-run 042 against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
+            echo "gnutls: dry-run 042 against $GNUTLS_VER source OK"
           else
             echo "gnutls: WARNING: could not download source tarball for dry-run, skipping dry-run (build will apply the patch)"
           fi
           rm -rf "$TMPD"
-          echo "gnutls: 040-gnulib-stdbool.patch written for $GNUTLS_VER"
+          echo "gnutls: 040/041/042 patches written for $GNUTLS_VER"
 
       - name: Load custom configuration file
         run: |
