@@ -141,6 +141,80 @@ jobs:
             echo "tuic-client: version $TUIC_VER, leaving patch alone"
           fi
 
+      # gnutls gnulib 缺 stdbool.h 修复（2026-12-08 第五次云编译失败后加）：
+      # Run #5 死在 package/feeds/packages/gnutls 3.8.3：gnulib 自带的
+      # gl/basename-lgpl.c 在 last_component() 里用了 bool/true/false，
+      # 却没有 #include <stdbool.h>，被 aarch64 musl GCC 14.2（默认 gnu17）
+      # 拒绝编译（"error: unknown type name 'bool'"）。头文件
+      # basename-lgpl.h 只含 <stddef.h>，include 链里没有任何地方提供 bool；
+      # musl 头文件不像 glibc 那样会顺带漏进来，所以只在 musl 目标上炸。
+      # 补丁只加一行 #include <stdbool.h>，两个副本都要改：lib 编 gl/，
+      # certtool（咱们 config 里开了）编 src/gl/，两个文件内容完全相同、
+      # 都有同一个 bug，只改一个的话构建会在后面 src/gl 那里再炸一次。
+      # 编号 040：feed 自带补丁是 010/020/030，040 是下一个空位。
+      # 不用 -std=gnu23 的替代方案：C23 虽然让 bool 成了关键字，但那是
+      # 给整个 gnutls 包换语言标准，这个年代的 gnulib 没在 C23 下验证过，
+      # 反而可能引出别的问题；缺 include 就补 include，是 gnulib 自己的
+      # 惯例，任何 C 标准下都管用。libsodium 那次用 -std=gnu17 是因为
+      # 上游自己的修复（PR #27123）就是改 flag，情况不同。
+      # 上游状态：实测 3.8.10 的 basename-lgpl.c 仍然缺这行，所以门控放
+      # 宽到 3.8.*；feed 将来升到 3.9+ 时本步自动跳过并打印提醒。
+      # 保护：版本门 + 写完先对同版本源码干跑（patch --dry-run），
+      # 补丁过期能在几秒内发现，不会像 tuic 那样白编几小时才炸；
+      # 万一 quilt 在构建里仍打不上，会在 gnutls prepare 阶段当场报错、
+      # 日志明确，不会静默坏掉。
+      - name: Patch gnutls (gnulib stdbool)
+        run: |
+          GNUTLS_MK=package/feeds/packages/gnutls/Makefile
+          test -f "$GNUTLS_MK" || { echo "PATCH FAIL: $GNUTLS_MK not found"; exit 1; }
+          GNUTLS_VER=$(grep '^PKG_VERSION:=' "$GNUTLS_MK" | cut -d= -f2 | tr -d ' ')
+          echo "gnutls version in feed: $GNUTLS_VER"
+          case "$GNUTLS_VER" in
+            3.8.*) ;;
+            *) echo "gnutls: version $GNUTLS_VER is not 3.8.x, skipping stdbool patch (check whether it is still needed)"; exit 0 ;;
+          esac
+          PATCH_DIR=package/feeds/packages/gnutls/patches
+          mkdir -p "$PATCH_DIR"
+          cat > "$PATCH_DIR/040-gnulib-stdbool.patch" <<'PATCH_EOF'
+          diff -ruN orig/gnutls-3.8.3/gl/basename-lgpl.c patched/gnutls-3.8.3/gl/basename-lgpl.c
+          --- a/gl/basename-lgpl.c	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/basename-lgpl.c	2026-12-08 12:49:02.146495124 +0000
+          @@ -22,6 +22,7 @@
+           #include "basename-lgpl.h"
+           
+           #include <string.h>
+          +#include <stdbool.h>
+           
+           #include "filename.h"
+           
+          diff -ruN orig/gnutls-3.8.3/src/gl/basename-lgpl.c patched/gnutls-3.8.3/src/gl/basename-lgpl.c
+          --- a/src/gl/basename-lgpl.c	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/basename-lgpl.c	2026-12-08 12:49:02.146602935 +0000
+          @@ -22,6 +22,7 @@
+           #include "basename-lgpl.h"
+           
+           #include <string.h>
+          +#include <stdbool.h>
+           
+           #include "filename.h"
+           
+          PATCH_EOF
+          grep -q '#include <stdbool.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete"; exit 1; }
+          grep -q '^--- a/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: gl hunk missing"; exit 1; }
+          grep -q '^--- a/src/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: src/gl hunk missing"; exit 1; }
+          test -f "feeds/packages/libs/gnutls/patches/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch not visible at feed source path (feeds install symlink broken?)"; exit 1; }
+          GNUTLS_URL=$(grep '^PKG_SOURCE_URL:=' "$GNUTLS_MK" | cut -d= -f2- | tr -d ' ')
+          TMPD=$(mktemp -d)
+          if curl -fsSL --max-time 120 -o "$TMPD/gnutls-$GNUTLS_VER.tar.xz" "$GNUTLS_URL/gnutls-$GNUTLS_VER.tar.xz"; then
+            tar xf "$TMPD/gnutls-$GNUTLS_VER.tar.xz" -C "$TMPD"
+            (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/040-gnulib-stdbool.patch") || { echo "PATCH FAIL: dry-run against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
+            echo "gnutls: dry-run against $GNUTLS_VER source OK"
+          else
+            echo "gnutls: WARNING: could not download source tarball for dry-run, skipping dry-run (build will apply the patch)"
+          fi
+          rm -rf "$TMPD"
+          echo "gnutls: 040-gnulib-stdbool.patch written for $GNUTLS_VER"
+
       - name: Load custom configuration file
         run: |
           test -f "${{ matrix.config }}" || { echo "MISSING CONFIG: ${{ matrix.config }}"; exit 1; }
