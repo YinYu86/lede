@@ -114,6 +114,33 @@ jobs:
           fi
           grep -n 'PKG_VERSION\|std=gnu17' "$SODIUM_MK"
 
+      # tuic-client 失效补丁清理（2026-12-08 第二次云编译失败后加）：
+      # helloworld feed 在 2026-12-03 的 e2ed892 把 tuic-client 从 1.7.2
+      # 升到 2.1.0（只为恢复源码下载），却没动自带的补丁
+      # 001-Fix-rust-stable-build.patch。该补丁要改 tuic-client/src/main.rs，
+      # 删掉开头的 #![feature(ip)]（nightly 特性，稳定版 Rust 编不过）。
+      # 但上游 Itsusinn/tuic 2.1.0 重构了目录结构（crates/tuic-client/…），
+      # tuic-client/src/main.rs 根本不存在；而且新版
+      # crates/tuic-client/src/main.rs 开头已经是 use std::…，没有
+      # #![feature(ip)] 这一行——补丁的"改后状态"就是源码现状，
+      # 所以直接删掉该补丁即可，删后 2.1.0 用稳定版 Rust 正常编。
+      # 只在 feed 版本为 2.1.0 时删；helloworld 将来若修好或再升版本，
+      # 本步自动跳过，不动补丁。
+      - name: Drop stale tuic-client patch (helloworld 2.1.0)
+        run: |
+          TUIC_MK=feeds/helloworld/tuic-client/Makefile
+          TUIC_PATCH=feeds/helloworld/tuic-client/patches/001-Fix-rust-stable-build.patch
+          test -f "$TUIC_MK" || { echo "tuic-client: Makefile not found, skip"; exit 0; }
+          TUIC_VER=$(grep '^PKG_VERSION:=' "$TUIC_MK" | cut -d= -f2 | tr -d ' ')
+          echo "tuic-client version in feed: $TUIC_VER"
+          if [ "$TUIC_VER" = "2.1.0" ]; then
+            rm -f "$TUIC_PATCH"
+            test ! -e "$TUIC_PATCH" || { echo "PATCH FAIL: could not remove $TUIC_PATCH"; exit 1; }
+            echo "tuic-client: removed stale 001 patch (2.1.0 has no tuic-client/src/main.rs and no #![feature(ip)])"
+          else
+            echo "tuic-client: version $TUIC_VER, leaving patch alone"
+          fi
+
       - name: Load custom configuration file
         run: |
           test -f "${{ matrix.config }}" || { echo "MISSING CONFIG: ${{ matrix.config }}"; exit 1; }
