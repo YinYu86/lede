@@ -163,7 +163,16 @@ jobs:
       # 补丁过期能在几秒内发现，不会像 tuic 那样白编几小时才炸；
       # 万一 quilt 在构建里仍打不上，会在 gnutls prepare 阶段当场报错、
       # 日志明确，不会静默坏掉。
-      - name: Patch gnutls (gnulib stdbool)
+      # 扩展（2026-12-09 第六次云编译失败后加）：
+      # Run #6 死在同一个包的另一处：gnulib 的 gl/c-ctype.h 缺
+      # #include <ctype.h>，isupper/islower 未声明，随后依赖它的包
+      # 又报 gnutls/gnutls.h 找不到。c-ctype.h 定义的 c_is* 内联函数
+      # 本身也用了 bool/true/false，所以 <stdbool.h> 一并补上（bool
+      # 平时由 config.h 提供，头文件自己带上才不依赖调用链）。
+      # 同样两个副本：lib 编 gl/，certtool 编 src/gl/。
+      # 新增 hunk 的锚点只用 3.8.3/3.8.11 共有的行（#ifndef/#define
+      # 守卫），两个版本都能打上；干跑校验仍按实际 feed 版本走。
+      - name: Patch gnutls (gnulib includes)
         run: |
           GNUTLS_MK=package/feeds/packages/gnutls/Makefile
           test -f "$GNUTLS_MK" || { echo "PATCH FAIL: $GNUTLS_MK not found"; exit 1; }
@@ -198,10 +207,29 @@ jobs:
            
            #include "filename.h"
            
+          diff -ruN orig/gnutls-3.8.3/gl/c-ctype.h patched/gnutls-3.8.3/gl/c-ctype.h
+          --- a/gl/c-ctype.h	2024-01-16 09:15:15.000000000 +0000
+          +++ b/gl/c-ctype.h	2026-12-08 16:28:23.000000000 +0000
+          @@ -23,2 +23,4 @@
+           #ifndef C_CTYPE_H
+           #define C_CTYPE_H
+          +#include <ctype.h>
+          +#include <stdbool.h>
+          diff -ruN orig/gnutls-3.8.3/src/gl/c-ctype.h patched/gnutls-3.8.3/src/gl/c-ctype.h
+          --- a/src/gl/c-ctype.h	2024-01-16 09:16:14.000000000 +0000
+          +++ b/src/gl/c-ctype.h	2026-12-08 16:28:23.000000000 +0000
+          @@ -23,2 +23,4 @@
+           #ifndef C_CTYPE_H
+           #define C_CTYPE_H
+          +#include <ctype.h>
+          +#include <stdbool.h>
           PATCH_EOF
           grep -q '#include <stdbool.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete"; exit 1; }
+          grep -q '#include <ctype.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete (no ctype.h)"; exit 1; }
           grep -q '^--- a/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: gl hunk missing"; exit 1; }
           grep -q '^--- a/src/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: src/gl hunk missing"; exit 1; }
+          grep -q '^--- a/gl/c-ctype.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: gl c-ctype hunk missing"; exit 1; }
+          grep -q '^--- a/src/gl/c-ctype.h' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: src/gl c-ctype hunk missing"; exit 1; }
           test -f "feeds/packages/libs/gnutls/patches/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch not visible at feed source path (feeds install symlink broken?)"; exit 1; }
           GNUTLS_URL=$(grep '^PKG_SOURCE_URL:=' "$GNUTLS_MK" | cut -d= -f2- | tr -d ' ')
           TMPD=$(mktemp -d)
