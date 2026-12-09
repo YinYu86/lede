@@ -87,6 +87,15 @@ jobs:
       - name: Update feeds
         run: |
           sed -i 's/#src-git helloworld/src-git helloworld/g' ./feeds.conf.default
+          # 补 Mac 旧树同款的两个额外 feed（来源：用户 Mac 上旧 LEDE 树的
+          # feeds.conf.default，2026-09 那棵能编成的树就是这么配的）：
+          #   src-git small https://github.com/kenzok8/small
+          #   src-git dae https://github.com/QiuSimons/luci-app-daed
+          # luci-app-amlogic、luci-app-quickfile、dae/luci-app-dae 等包来自
+          # 这两个 feed；云端不加，.config 里选了也会被 make defconfig
+          # 静默丢弃。幂等：grep 确认不存在才追加，重复运行不会重复加。
+          grep -q '^src-git small ' ./feeds.conf.default || echo 'src-git small https://github.com/kenzok8/small' >> ./feeds.conf.default
+          grep -q '^src-git dae ' ./feeds.conf.default || echo 'src-git dae https://github.com/QiuSimons/luci-app-daed' >> ./feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
