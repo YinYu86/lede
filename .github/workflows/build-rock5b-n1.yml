@@ -215,7 +215,27 @@ jobs:
       # static_assert 已是关键字，守卫不触发。强制双 define 条件下
       # gl/src/gl/lib/src 全编通过（libgnutls.so 与 certtool 均生
       # 成），正常 config.h 下全编同样通过。042 对 3.8.3 与 3.8.11
+      # 042 对 3.8.3 与 3.8.11
       # 干跑都通过（零 fuzz），所以不分版本，两个版本都写、都干跑。
+      # Run #10（2026-12-09 11:27）：还是 gnutls 3.8.3，但 042 并没有
+      # 失效——static_assert 报错已消失，编译往下走到同一文件
+      # rawmemchr.c:55 的下一个错误才露出来：alignof 未声明
+      # （(uintptr_t) char_ptr % alignof (longword)）。根因与前两轮
+      # 同类：CI 的 config.h 定义了 HAVE_C_ALIGNASOF，config.h 尾部
+      # 的 stdalign 兜底块被跳过，alignof 没人提供；本地强制三宏
+      # （HAVE_C_BOOL + HAVE_C_STATIC_ASSERT + HAVE_C_ALIGNASOF）
+      # 原样复现了报错。教训：一次编译只报每个文件的第一个错误，
+      # 前两轮的“系统性扫补”逐轮漏掉同文件的第二个错误（malloca、
+      # rawmemchr），本轮改用逐文件迭代法：修一个错误再编一次，
+      # 直到每个文件零错误为止。043 只覆盖 3.8.3 的 rawmemchr.c
+      # （gl/ 与 src/gl/ 双拷贝）：在 #include <config.h> 后补
+      # #include <stdalign.h> 加 C23 守卫；3.8.11 的 rawmemchr.c
+      # 已改用 sizeof (longword)，不再用 alignof，干跑 043 会失败，
+      # 所以 043 只在 3.8.3 写、只在 3.8.3 干跑（与 041 同款门控）。
+      # 全扫结论：gl/ + src/gl/ 里真正用裸 alignof 的代码只有
+      # rawmemchr.c；vasnprintf.c 两处是注释，sys_socket.in.h 的
+      # alignof 宏只在无 sockaddr_storage 的分支（musl 有，不走），
+      # flexmember.h 用的是 C11 关键字 _Alignof，均不需补丁。
       # 上游状态：实测 3.8.10/3.8.11 的这些文件仍然缺这行，所以门控放
       # 宽到 3.8.*；feed 将来升到 3.9+ 时本步自动跳过并打印提醒。
       # 保护：版本门 + 写完先对同版本源码干跑（patch --dry-run），
@@ -749,6 +769,53 @@ jobs:
               -fanalyzer.  Suppress the resulting bogus warnings.  */
           PATCH042_EOF
           echo "gnutls: 042-gnulib-static-assert.patch written (malloca/rawmemchr/parse-datetime/vasnprintf/strerror/stat-w32, 3.8.3 and 3.8.11)"
+          if [ "$GNUTLS_VER" = "3.8.3" ]; then
+            cat > "$PATCH_DIR/043-gnulib-alignof-3.8.3-only.patch" <<'PATCH043_EOF'
+          diff -ruN orig/gnutls-3.8.3/gl/rawmemchr.c patched/gnutls-3.8.3/gl/rawmemchr.c
+          --- a/gl/rawmemchr.c	2026-12-09 03:54:37.247504805 +0000
+          +++ b/gl/rawmemchr.c	2026-12-09 03:55:52.287634988 +0000
+          @@ -29,6 +29,16 @@
+           /* Specification.  */
+           #include <string.h>
+           
+          +/* alignof is a C23 keyword, but config.h skips the <stdalign.h> include
+          +   entirely when HAVE_C_ALIGNASOF is defined (LEDE Run #10: gnutls 3.8.3
+          +   vs GCC 14 + musl - configure's keyword test passes while the build
+          +   itself uses an older -std, so alignof is left undefined below).
+          +   Include <stdalign.h> ourselves when the keyword is not available;
+          +   musl's header defines alignof as _Alignof in C99/C11/C17 modes.  */
+          +#if !defined alignof && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# include <stdalign.h>
+          +#endif
+          +
+           /* A function definition is only needed if HAVE_RAWMEMCHR is not defined.  */
+           #if !HAVE_RAWMEMCHR
+           
+          diff -ruN orig/gnutls-3.8.3/src/gl/rawmemchr.c patched/gnutls-3.8.3/src/gl/rawmemchr.c
+          --- a/src/gl/rawmemchr.c	2026-12-09 03:54:37.256690337 +0000
+          +++ b/src/gl/rawmemchr.c	2026-12-09 03:55:52.289137650 +0000
+          @@ -29,6 +29,16 @@
+           /* Specification.  */
+           #include <string.h>
+           
+          +/* alignof is a C23 keyword, but config.h skips the <stdalign.h> include
+          +   entirely when HAVE_C_ALIGNASOF is defined (LEDE Run #10: gnutls 3.8.3
+          +   vs GCC 14 + musl - configure's keyword test passes while the build
+          +   itself uses an older -std, so alignof is left undefined below).
+          +   Include <stdalign.h> ourselves when the keyword is not available;
+          +   musl's header defines alignof as _Alignof in C99/C11/C17 modes.  */
+          +#if !defined alignof && (!defined __STDC_VERSION__ || __STDC_VERSION__ - 0 < 202311L)
+          +# include <stdalign.h>
+          +#endif
+          +
+           /* A function definition is only needed if HAVE_RAWMEMCHR is not defined.  */
+           #if !HAVE_RAWMEMCHR
+           
+          PATCH043_EOF
+            echo "gnutls: 043-gnulib-alignof-3.8.3-only.patch written (rawmemchr alignof, 3.8.3 only)"
+          else
+            echo "gnutls: version $GNUTLS_VER, skipping 043 (rawmemchr.c no longer uses alignof since 3.8.11)"
+          fi
           grep -q '#include <stdbool.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete"; exit 1; }
           grep -q '#include <ctype.h>' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch file incomplete (no ctype.h)"; exit 1; }
           grep -q '^--- a/gl/basename-lgpl.c' "$PATCH_DIR/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: 040 hunk missing: gl/basename-lgpl.c"; exit 1; }
@@ -790,6 +857,10 @@ jobs:
           grep -q '^--- a/src/gl/stat-w32.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/stat-w32.c"; exit 1; }
           grep -q '^--- a/src/gl/strerror.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/strerror.c"; exit 1; }
           grep -q '^--- a/src/gl/vasnprintf.c' "$PATCH_DIR/042-gnulib-static-assert.patch" || { echo "PATCH FAIL: 042 hunk missing: src/gl/vasnprintf.c"; exit 1; }
+          if [ -f "$PATCH_DIR/043-gnulib-alignof-3.8.3-only.patch" ]; then
+          grep -q '^--- a/gl/rawmemchr.c' "$PATCH_DIR/043-gnulib-alignof-3.8.3-only.patch" || { echo "PATCH FAIL: 043 hunk missing: gl/rawmemchr.c"; exit 1; }
+          grep -q '^--- a/src/gl/rawmemchr.c' "$PATCH_DIR/043-gnulib-alignof-3.8.3-only.patch" || { echo "PATCH FAIL: 043 hunk missing: src/gl/rawmemchr.c"; exit 1; }
+          fi
           test -f "feeds/packages/libs/gnutls/patches/040-gnulib-stdbool.patch" || { echo "PATCH FAIL: patch not visible at feed source path (feeds install symlink broken?)"; exit 1; }
           GNUTLS_URL=$(grep '^PKG_SOURCE_URL:=' "$GNUTLS_MK" | cut -d= -f2- | tr -d ' ')
           TMPD=$(mktemp -d)
@@ -803,11 +874,15 @@ jobs:
             fi
             (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/042-gnulib-static-assert.patch") || { echo "PATCH FAIL: dry-run 042 against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
             echo "gnutls: dry-run 042 against $GNUTLS_VER source OK"
+            if [ -f "$PATCH_DIR/043-gnulib-alignof-3.8.3-only.patch" ]; then
+              (cd "$TMPD/gnutls-$GNUTLS_VER" && patch -p1 --dry-run --batch < "$GITHUB_WORKSPACE/$PATCH_DIR/043-gnulib-alignof-3.8.3-only.patch") || { echo "PATCH FAIL: dry-run 043 against gnutls $GNUTLS_VER source failed, patch is stale"; rm -rf "$TMPD"; exit 1; }
+              echo "gnutls: dry-run 043 against $GNUTLS_VER source OK"
+            fi
           else
             echo "gnutls: WARNING: could not download source tarball for dry-run, skipping dry-run (build will apply the patch)"
           fi
           rm -rf "$TMPD"
-          echo "gnutls: 040/041/042 patches written for $GNUTLS_VER"
+          echo "gnutls: 040/041/042/043 patches written for $GNUTLS_VER"
 
       - name: Load custom configuration file
         run: |
