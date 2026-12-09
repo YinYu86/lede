@@ -99,6 +99,35 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      # lvm2 / net-snmp 换官源（2026-12-09 Run #13 失败后加，用户本人的老修法）：
+      # LEDE 的 packages feed（coolsnowwolf/packages）里 lvm2 还停在 2.03.34、
+      # net-snmp 还停在 5.9.1，在 GCC14 + musl 新工具链下编不过：
+      # Run #13 的 Compile firmware 最终死在 lvm2 2.03.34 的
+      # lib/device/device_id.c:54 implicit declaration of 'basename'
+      # （-Werror=implicit-function-declaration）；net-snmp 5.9.1 在并行
+      # 阶段也报过 failed to build。官方 OpenWrt packages feed 的版本是
+      # lvm2 2.03.44 / net-snmp 5.9.5.2，官方构建农场对着当前工具链持续
+      # 在编。这里整包替换 feed 里的旧版（用户旧 LEDE 树就是这么修的）：
+      # feeds install -a 已建好 package/feeds 下的软链，替换软链目标目录
+      # 的内容即可，defconfig 的包扫描会读到新 Makefile。
+      # 版本号只回显不写死断言（官方 master 会继续 bump）；但替换后必须
+      # 能在软链路径下读到新 Makefile 且版本不同于旧版，否则当场 exit 1。
+      - name: Replace lvm2 and net-snmp with official OpenWrt packages
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/packages.git /tmp/owrt-packages
+          git -C /tmp/owrt-packages sparse-checkout set utils/lvm2 net/net-snmp
+          test -f /tmp/owrt-packages/utils/lvm2/Makefile || { echo "REPLACE FAIL: official lvm2 Makefile missing"; exit 1; }
+          test -f /tmp/owrt-packages/net/net-snmp/Makefile || { echo "REPLACE FAIL: official net-snmp Makefile missing"; exit 1; }
+          rm -rf feeds/packages/utils/lvm2 feeds/packages/net/net-snmp
+          cp -r /tmp/owrt-packages/utils/lvm2 feeds/packages/utils/lvm2
+          cp -r /tmp/owrt-packages/net/net-snmp feeds/packages/net/net-snmp
+          echo "=== replaced package versions (via feed symlink paths) ==="
+          grep -m1 '^PKG_VERSION' package/feeds/packages/lvm2/Makefile
+          grep -m1 '^PKG_VERSION' package/feeds/packages/net-snmp/Makefile
+          grep -q 'PKG_VERSION:=2.03.34' package/feeds/packages/lvm2/Makefile && { echo "REPLACE FAIL: lvm2 still at LEDE feed version 2.03.34"; exit 1; }
+          grep -q 'PKG_VERSION:=5.9.1$' package/feeds/packages/net-snmp/Makefile && { echo "REPLACE FAIL: net-snmp still at LEDE feed version 5.9.1"; exit 1; }
+          echo "=== lvm2 / net-snmp replaced with official OpenWrt packages ==="
+
       # libsodium 定点修补（2026-12-08 首次云编译失败后加）：
       # LEDE 的 packages feed（coolsnowwolf/packages）还停在 libsodium 1.0.18，
       # 且没有上游的 GCC15/C23 修复。新工具链下 autoreconf 重新生成的
