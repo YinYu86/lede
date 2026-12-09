@@ -128,6 +128,44 @@ jobs:
           grep -q 'PKG_VERSION:=5.9.1$' package/feeds/packages/net-snmp/Makefile && { echo "REPLACE FAIL: net-snmp still at LEDE feed version 5.9.1"; exit 1; }
           echo "=== lvm2 / net-snmp replaced with official OpenWrt packages ==="
 
+      # python wheel 文件名大小写修补（2026-12-09 Run #14 失败后加）：
+      # Run #14 的 Compile firmware 死在 python-cython [host]：新版
+      # setuptools 按 PEP 503 把 wheel 文件名规范化成全小写
+      # （cython-3.0.10-*.whl），而 LEDE feed 的
+      # lang/python/python3-host-build.mk 与 python3-package.mk 里
+      # 安装步骤按 PYPI_NAME 原样拼的大写通配 Cython-3.0.10-*.whl
+      # 去找文件，匹配不到，installer 抛 FileNotFoundError。
+      # 这是所有 PYPI_NAME 带大写的 python 包共用的坑（不止 cython），
+      # 所以在 .mk 层统一修：把两处 glob 的包名前缀放宽为 *，
+      # 只按版本号匹配（每个包的 openwrt-build 目录里只有它自己的
+      # wheel，不会误配）。精确字符串替换 + 计数校验，匹配不到且
+      # 不是已修状态就当场 exit 1；重复运行自动跳过（幂等）。
+      - name: Patch python wheel glob (lowercase-normalized wheel names)
+        run: |
+          python3 - <<'EOF'
+          import io, sys
+          edits = [
+            ("feeds/packages/lang/python/python3-package.mk",
+             "$(PYTHON3_PKG_WHEEL_NAME)-$(PYTHON3_PKG_WHEEL_VERSION)-*.whl",
+             "*-$(PYTHON3_PKG_WHEEL_VERSION)-*.whl"),
+            ("feeds/packages/lang/python/python3-host-build.mk",
+             "$(PYTHON3_HOST_WHEEL_NAME)-$(PYTHON3_HOST_WHEEL_VERSION)-*.whl",
+             "*-$(PYTHON3_HOST_WHEEL_VERSION)-*.whl"),
+          ]
+          for path, old, new in edits:
+              s = io.open(path, encoding="utf-8").read()
+              n = s.count(old)
+              if n == 0:
+                  if new in s:
+                      print("SKIP (already patched): " + path)
+                      continue
+                  print("PATCH FAIL: pattern not found in " + path)
+                  sys.exit(1)
+              io.open(path, "w", encoding="utf-8").write(s.replace(old, new))
+              print("patched %s: %d occurrence(s)" % (path, n))
+          EOF
+          grep -n 'openwrt-build/\*' feeds/packages/lang/python/python3-package.mk feeds/packages/lang/python/python3-host-build.mk
+
       # libsodium 定点修补（2026-12-08 首次云编译失败后加）：
       # LEDE 的 packages feed（coolsnowwolf/packages）还停在 libsodium 1.0.18，
       # 且没有上游的 GCC15/C23 修复。新工具链下 autoreconf 重新生成的
