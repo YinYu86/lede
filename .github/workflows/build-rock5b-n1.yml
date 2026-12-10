@@ -1051,7 +1051,7 @@ jobs:
           # 当场 exit 1（构建刚开始就失败，不再白等三个半小时）。
           echo "=== verify must-have symbols survived defconfig ==="
           fail=0
-          for sym in 'CONFIG_TARGET_PREINIT_IP="192.168.3.1"' 'CONFIG_TARGET_PREINIT_BROADCAST="192.168.3.255"' 'CONFIG_KERNEL_DEBUG_INFO=y' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' 'CONFIG_PACKAGE_dae=y' 'CONFIG_PACKAGE_luci-app-dae=y' 'CONFIG_PACKAGE_luci-app-quickfile=y' 'CONFIG_PACKAGE_quickfile=y' 'CONFIG_PACKAGE_luci-app-amlogic=y' 'CONFIG_PACKAGE_kmod-nft-fullcone=y' 'CONFIG_PACKAGE_kmod-mt7921u=y' 'CONFIG_PACKAGE_luci-app-nikki=y' 'CONFIG_PACKAGE_luci-app-lucky=y' 'CONFIG_PACKAGE_luci-app-ttyd=y' 'CONFIG_PACKAGE_vmlinux-btf=y'; do
+          for sym in 'CONFIG_TARGET_PREINIT_IP="192.168.3.1"' 'CONFIG_TARGET_PREINIT_BROADCAST="192.168.3.255"' 'CONFIG_KERNEL_DEBUG_INFO=y' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' 'CONFIG_PACKAGE_dae=y' 'CONFIG_PACKAGE_luci-app-dae=y' 'CONFIG_PACKAGE_luci-app-quickfile=y' 'CONFIG_PACKAGE_quickfile=y' 'CONFIG_PACKAGE_luci-app-amlogic=y' 'CONFIG_PACKAGE_kmod-nft-fullcone=y' 'CONFIG_PACKAGE_kmod-mt7921u=y' 'CONFIG_PACKAGE_luci-app-nikki=y' 'CONFIG_PACKAGE_luci-app-lucky=y' 'CONFIG_PACKAGE_luci-app-ttyd=y' 'CONFIG_PACKAGE_vmlinux-btf=y' 'CONFIG_TARGET_ROOTFS_SQUASHFS=y'; do
             if grep -qx "$sym" .config; then echo "OK       $sym"; else echo "MISSING  $sym"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: defconfig dropped required symbols (see MISSING above)"; exit 1; }
