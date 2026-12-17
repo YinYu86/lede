@@ -117,12 +117,25 @@ jobs:
       - name: Replace lvm2 and net-snmp with official OpenWrt packages
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/packages.git /tmp/owrt-packages
-          git -C /tmp/owrt-packages sparse-checkout set utils/lvm2 net/net-snmp
+          git -C /tmp/owrt-packages sparse-checkout set utils/lvm2 net/net-snmp libs/libedit utils/unzip
           test -f /tmp/owrt-packages/utils/lvm2/Makefile || { echo "REPLACE FAIL: official lvm2 Makefile missing"; exit 1; }
           test -f /tmp/owrt-packages/net/net-snmp/Makefile || { echo "REPLACE FAIL: official net-snmp Makefile missing"; exit 1; }
           rm -rf feeds/packages/utils/lvm2 feeds/packages/net/net-snmp
           cp -r /tmp/owrt-packages/utils/lvm2 feeds/packages/utils/lvm2
           cp -r /tmp/owrt-packages/net/net-snmp feeds/packages/net/net-snmp
+          # libedit/unzip 同理换官源（2026-12-18 Run #19 失败后加）：
+          # LEDE feed 的 libedit-20221030 examples/fileman.c 旧式无参声明
+          # 在 gcc-15 C23 语义下报错；unzip 并行阶段也报过 failed。
+          # 官方 packages 的 libedit 已更新、unzip 带新工具链补丁。
+          # config 侧已把 sqlite3 切到 readline 并去掉 libedit，
+          # 这里是兜底：即使 defconfig 重新选上 libedit 也能编过。
+          test -f /tmp/owrt-packages/libs/libedit/Makefile || { echo "REPLACE FAIL: official libedit Makefile missing"; exit 1; }
+          test -f /tmp/owrt-packages/utils/unzip/Makefile || { echo "REPLACE FAIL: official unzip Makefile missing"; exit 1; }
+          rm -rf feeds/packages/libs/libedit feeds/packages/utils/unzip
+          cp -r /tmp/owrt-packages/libs/libedit feeds/packages/libs/libedit
+          cp -r /tmp/owrt-packages/utils/unzip feeds/packages/utils/unzip
+          grep -m1 '^RELEASE_DATE' package/feeds/packages/libedit/Makefile || true
+          grep -m1 '^PKG_VERSION' package/feeds/packages/unzip/Makefile
           echo "=== replaced package versions (via feed symlink paths) ==="
           grep -m1 '^PKG_VERSION' package/feeds/packages/lvm2/Makefile
           grep -m1 '^PKG_VERSION' package/feeds/packages/net-snmp/Makefile
