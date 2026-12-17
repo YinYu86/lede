@@ -117,7 +117,7 @@ jobs:
       - name: Replace lvm2 and net-snmp with official OpenWrt packages
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/packages.git /tmp/owrt-packages
-          git -C /tmp/owrt-packages sparse-checkout set utils/lvm2 net/net-snmp libs/libedit utils/unzip
+          git -C /tmp/owrt-packages sparse-checkout set utils/lvm2 net/net-snmp libs/libedit utils/unzip utils/parted
           test -f /tmp/owrt-packages/utils/lvm2/Makefile || { echo "REPLACE FAIL: official lvm2 Makefile missing"; exit 1; }
           test -f /tmp/owrt-packages/net/net-snmp/Makefile || { echo "REPLACE FAIL: official net-snmp Makefile missing"; exit 1; }
           rm -rf feeds/packages/utils/lvm2 feeds/packages/net/net-snmp
@@ -131,9 +131,13 @@ jobs:
           # 这里是兜底：即使 defconfig 重新选上 libedit 也能编过。
           test -f /tmp/owrt-packages/libs/libedit/Makefile || { echo "REPLACE FAIL: official libedit Makefile missing"; exit 1; }
           test -f /tmp/owrt-packages/utils/unzip/Makefile || { echo "REPLACE FAIL: official unzip Makefile missing"; exit 1; }
-          rm -rf feeds/packages/libs/libedit feeds/packages/utils/unzip
+          # parted 同理（2026-12-18 Run #20）：LEDE feed 版 parted.c 在 gcc-15 下
+          # command_create 参数指针类型不兼容报错，换官方 packages 版。
+          test -f /tmp/owrt-packages/utils/parted/Makefile || { echo "REPLACE FAIL: official parted Makefile missing"; exit 1; }
+          rm -rf feeds/packages/libs/libedit feeds/packages/utils/unzip feeds/packages/utils/parted
           cp -r /tmp/owrt-packages/libs/libedit feeds/packages/libs/libedit
           cp -r /tmp/owrt-packages/utils/unzip feeds/packages/utils/unzip
+          cp -r /tmp/owrt-packages/utils/parted feeds/packages/utils/parted
           grep -m1 '^RELEASE_DATE' package/feeds/packages/libedit/Makefile || true
           grep -m1 '^PKG_VERSION' package/feeds/packages/unzip/Makefile
           echo "=== replaced package versions (via feed symlink paths) ==="
