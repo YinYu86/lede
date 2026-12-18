@@ -144,6 +144,9 @@ jobs:
           cp -r /tmp/owrt-packages/utils/parted feeds/packages/utils/parted
           cp -r /tmp/owrt-packages/utils/bash feeds/packages/utils/bash
           cp -r /tmp/owrt-packages/libs/oniguruma feeds/packages/libs/oniguruma
+          # wol（2026-12-19 Run #23）：lean/wol-0.7.1 getopt 旧式声明 gcc-15 C23 报错，降 gnu17 编译。
+          grep -q 'std=gnu17' package/lean/wol/Makefile || sed -i 's/^include \$(INCLUDE_DIR)\/package.mk/include $(INCLUDE_DIR)\/package.mk\nTARGET_CFLAGS += -std=gnu17/' package/lean/wol/Makefile
+          grep -n 'std=gnu17' package/lean/wol/Makefile
           grep -m1 '^RELEASE_DATE' package/feeds/packages/libedit/Makefile || true
           grep -m1 '^PKG_VERSION' package/feeds/packages/unzip/Makefile
           echo "=== replaced package versions (via feed symlink paths) ==="
