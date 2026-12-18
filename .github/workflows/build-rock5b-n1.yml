@@ -117,7 +117,7 @@ jobs:
       - name: Replace lvm2 and net-snmp with official OpenWrt packages
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/packages.git /tmp/owrt-packages
-          git -C /tmp/owrt-packages sparse-checkout set utils/lvm2 net/net-snmp libs/libedit utils/unzip utils/parted utils/bash
+          git -C /tmp/owrt-packages sparse-checkout set utils/lvm2 net/net-snmp libs/libedit utils/unzip utils/parted utils/bash libs/oniguruma
           test -f /tmp/owrt-packages/utils/lvm2/Makefile || { echo "REPLACE FAIL: official lvm2 Makefile missing"; exit 1; }
           test -f /tmp/owrt-packages/net/net-snmp/Makefile || { echo "REPLACE FAIL: official net-snmp Makefile missing"; exit 1; }
           rm -rf feeds/packages/utils/lvm2 feeds/packages/net/net-snmp
@@ -136,11 +136,14 @@ jobs:
           test -f /tmp/owrt-packages/utils/parted/Makefile || { echo "REPLACE FAIL: official parted Makefile missing"; exit 1; }
           # bash 同理（2026-12-18 Run #21）：LEDE feed bash-5.2.15 旧式声明 gcc-15 报错，换官源。
           test -f /tmp/owrt-packages/utils/bash/Makefile || { echo "REPLACE FAIL: official bash Makefile missing"; exit 1; }
-          rm -rf feeds/packages/libs/libedit feeds/packages/utils/unzip feeds/packages/utils/parted feeds/packages/utils/bash
+          # oniguruma 同理（2026-12-18 Run #22）：LEDE feed 版 autoreconf 缺 config.rpath，换官源。
+          test -f /tmp/owrt-packages/libs/oniguruma/Makefile || { echo "REPLACE FAIL: official oniguruma Makefile missing"; exit 1; }
+          rm -rf feeds/packages/libs/libedit feeds/packages/utils/unzip feeds/packages/utils/parted feeds/packages/utils/bash feeds/packages/libs/oniguruma
           cp -r /tmp/owrt-packages/libs/libedit feeds/packages/libs/libedit
           cp -r /tmp/owrt-packages/utils/unzip feeds/packages/utils/unzip
           cp -r /tmp/owrt-packages/utils/parted feeds/packages/utils/parted
           cp -r /tmp/owrt-packages/utils/bash feeds/packages/utils/bash
+          cp -r /tmp/owrt-packages/libs/oniguruma feeds/packages/libs/oniguruma
           grep -m1 '^RELEASE_DATE' package/feeds/packages/libedit/Makefile || true
           grep -m1 '^PKG_VERSION' package/feeds/packages/unzip/Makefile
           echo "=== replaced package versions (via feed symlink paths) ==="
