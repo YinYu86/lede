@@ -1068,6 +1068,8 @@ jobs:
         run: |
           test -f "${{ matrix.config }}" || { echo "MISSING CONFIG: ${{ matrix.config }}"; exit 1; }
           cp "${{ matrix.config }}" .config
+          # ccache（2026-12-19 Run #24 被 6h job 上限取消）：启用缓存加速重编。
+          echo 'CONFIG_CCACHE=y' >> .config
           make defconfig
           echo "=== target check ==="
           grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE|DEVICE)' .config || true
@@ -1081,6 +1083,16 @@ jobs:
             if grep -qx "$sym" .config; then echo "OK       $sym"; else echo "MISSING  $sym"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: defconfig dropped required symbols (see MISSING above)"; exit 1; }
+
+      - name: Cache ccache and downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.ccache
+            dl
+          key: lede-${{ matrix.device }}-${{ hashFiles('configs/rock5b.config') }}-${{ github.run_id }}
+          restore-keys: |
+            lede-${{ matrix.device }}-
 
       - name: Download packages
         run: make download -j16
