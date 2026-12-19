@@ -243,6 +243,57 @@ jobs:
             fi
           done
           grep -E '^CONFIG_DEBUG_INFO(_BTF)?=y' "$KC"
+          # --- Run30 fixes: regdb signature, wifi country CN, https cert IP SAN (QuickFile) ---
+          mkdir -p files/lib/firmware files/etc/uci-defaults
+          curl -fsSL -o /tmp/wireless-regdb.tar.xz https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz
+          tar -xf /tmp/wireless-regdb.tar.xz -C /tmp
+          cp /tmp/wireless-regdb-2026.09.03/regulatory.db /tmp/wireless-regdb-2026.09.03/regulatory.db.p7s files/lib/firmware/
+          ls -l files/lib/firmware/regulatory.db*
+          sed -i 's/country="US"/country="CN"/' package/kernel/mac80211/files/lib/wifi/mac80211.sh || true
+          grep -n 'country=' package/kernel/mac80211/files/lib/wifi/mac80211.sh | head -3 || true
+          cat > files/etc/uci-defaults/99-https-cert-san <<'EOS'
+          #!/bin/sh
+          if command -v px5g >/dev/null 2>&1; then
+            px5g selfsigned -der -days 730 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+              -keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
+              -subj "/C=CN/ST=Somewhere/L=Unknown/O=OpenWrt/CN=OpenWrt" \
+              -alt "IP:192.168.3.1,IP:192.168.1.1,DNS:OpenWrt,DNS:lede" 2>/dev/null || \
+            px5g selfsigned -der -days 730 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+              -keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
+              -subj "/C=CN/ST=Somewhere/L=Unknown/O=OpenWrt/CN=OpenWrt" 2>/dev/null
+          fi
+          uci -q set uhttpd.main.redirect_https='0'
+          uci -q commit uhttpd
+          exit 0
+          EOS
+          chmod +x files/etc/uci-defaults/99-https-cert-san
+          mkdir -p files/etc/init.d
+          cat > files/etc/init.d/wifi-autodetect <<'EOS'
+          #!/bin/sh /etc/rc.common
+          START=19
+          boot() {
+            local phys=$(ls /sys/class/ieee80211/ 2>/dev/null | wc -l)
+            local radios=$(uci -q show wireless | grep -c '=wifi-device')
+            if [ ! -s /etc/config/wireless ] || [ "$phys" -ne "$radios" ]; then
+              [ -s /etc/config/wireless ] && cp /etc/config/wireless /etc/config/wireless.bak
+              rm -f /etc/config/wireless
+              wifi config
+              uci -q batch <<-EOF
+          set wireless.radio0.country='CN'
+          set wireless.radio1.country='CN'
+          set wireless.radio0.disabled='0'
+          set wireless.radio1.disabled='0'
+          EOF
+              uci -q commit wireless
+            fi
+            sed -i "s/option disabled '1'/option disabled '0'/" /etc/config/wireless 2>/dev/null
+          }
+          EOS
+          chmod +x files/etc/init.d/wifi-autodetect
+          mkdir -p files/etc/rc.d
+          ln -sf ../init.d/wifi-autodetect files/etc/rc.d/S19wifi-autodetect
+          echo "wifi-autodetect overlay ready"
+          echo "Run30 overlay ready"
 
       - name: Patch python wheel glob (lowercase-normalized wheel names)
         run: |
