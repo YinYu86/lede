@@ -271,43 +271,56 @@ jobs:
           cat > files/etc/init.d/wifi-autodetect <<'EOS'
           #!/bin/sh /etc/rc.common
           START=19
+          set_country_enabled() {
+            for dev in $(uci -q show wireless | grep '=wifi-device' | cut -d. -f2 | cut -d= -f1); do
+              uci -q set wireless.$dev.country='CN'
+              uci -q set wireless.$dev.disabled='0'
+              logger -t wifi-autodetect "set wireless.$dev country=CN disabled=0"
+            done
+            uci -q commit wireless
+          }
+          regen_wireless() {
+            [ -s /etc/config/wireless ] && cp /etc/config/wireless /etc/config/wireless.bak
+            rm -f /etc/config/wireless
+            wifi config
+            set_country_enabled
+          }
+          delayed_check() {
+            sleep 10
+            local phys=$(ls /sys/class/ieee80211/ 2>/dev/null | wc -l)
+            local radios=$(uci -q show wireless | grep -c '=wifi-device')
+            logger -t wifi-autodetect "delayed check: phys=$phys radios=$radios"
+            if [ ! -s /etc/config/wireless ] || [ "$phys" -ne "$radios" ]; then
+              logger -t wifi-autodetect "delayed check: phys/radios mismatch, regenerating wireless config"
+              regen_wireless
+              sed -i "s/option disabled '1'/option disabled '0'/" /etc/config/wireless 2>/dev/null
+              logger -t wifi-autodetect "delayed check: wifi reload after regen"
+              wifi reload
+            elif ! iw dev 2>/dev/null | grep -q 'type AP'; then
+              logger -t wifi-autodetect "delayed check: no AP interface in iw dev, wifi reload once"
+              wifi reload
+            else
+              logger -t wifi-autodetect "delayed check OK: AP interface present"
+            fi
+          }
           boot() {
             local phys=$(ls /sys/class/ieee80211/ 2>/dev/null | wc -l)
             local radios=$(uci -q show wireless | grep -c '=wifi-device')
+            logger -t wifi-autodetect "boot: phys=$phys radios=$radios"
             if [ ! -s /etc/config/wireless ] || [ "$phys" -ne "$radios" ]; then
-              [ -s /etc/config/wireless ] && cp /etc/config/wireless /etc/config/wireless.bak
-              rm -f /etc/config/wireless
-              wifi config
-              uci -q batch <<-EOF
-          set wireless.radio0.country='CN'
-          set wireless.radio1.country='CN'
-          set wireless.radio0.disabled='0'
-          set wireless.radio1.disabled='0'
-          EOF
-              uci -q commit wireless
+              logger -t wifi-autodetect "boot: regenerating wireless config"
+              regen_wireless
             fi
             sed -i "s/option disabled '1'/option disabled '0'/" /etc/config/wireless 2>/dev/null
+            delayed_check &
+            logger -t wifi-autodetect "delayed check started in background (sleep 10)"
           }
           EOS
           chmod +x files/etc/init.d/wifi-autodetect
           mkdir -p files/etc/rc.d
           ln -sf ../init.d/wifi-autodetect files/etc/rc.d/S19wifi-autodetect
           echo "wifi-autodetect overlay ready"
-          mkdir -p files/usr/lib/perl5/5.28
-          cat > files/usr/lib/perl5/5.28/strict.pm <<'EOS'
-          package strict;
-          my %bits = (refs => 0x00000002, subs => 0x00000200, vars => 0x00000400);
-          sub import { my $c = shift; my $h = 0; $h |= $bits{$_} for (@_ ? @_ : keys %bits); $^H |= $h; }
-          sub unimport { my $c = shift; my $h = 0; $h |= $bits{$_} for (@_ ? @_ : keys %bits); $^H &= ~$h; }
-          1;
-          EOS
-          cat > files/usr/lib/perl5/5.28/warnings.pm <<'EOS'
-          package warnings;
-          sub import { }
-          sub unimport { }
-          1;
-          EOS
-          echo "perl strict/warnings overlay ready"
+          # perl strict/warnings provided by perlbase-essential package (no overlay)
           mkdir -p files/etc/ssh
           cat > files/etc/ssh/sshd_config <<'EOS'
           Port 22
@@ -1193,6 +1206,14 @@ jobs:
           cp "${{ matrix.config }}" .config
           # ccache（2026-12-19 Run #24 被 6h job 上限取消）：启用缓存加速重编。
           echo 'CONFIG_CCACHE=y' >> .config
+          # perl full set (Run #36): feeds/packages lang/perl/perlbase.mk has no
+          # perlbase-strict/perlbase-warnings symbols; strict.pm/warnings.pm are in
+          # perlbase-essential. perlbase-time installs Time/ (Time::HiRes).
+          echo 'CONFIG_PACKAGE_perl=y' >> .config
+          echo 'CONFIG_PACKAGE_perlbase-essential=y' >> .config
+          echo 'CONFIG_PACKAGE_perlbase-utf8=y' >> .config
+          echo 'CONFIG_PACKAGE_perlbase-config=y' >> .config
+          echo 'CONFIG_PACKAGE_perlbase-time=y' >> .config
           make defconfig
           echo "=== target check ==="
           grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE|DEVICE)' .config || true
@@ -1202,7 +1223,7 @@ jobs:
           # 当场 exit 1（构建刚开始就失败，不再白等三个半小时）。
           echo "=== verify must-have symbols survived defconfig ==="
           fail=0
-          for sym in 'CONFIG_TARGET_PREINIT_IP="192.168.3.1"' 'CONFIG_TARGET_PREINIT_BROADCAST="192.168.3.255"' 'CONFIG_KERNEL_DEBUG_INFO=y' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' 'CONFIG_PACKAGE_dae=y' 'CONFIG_PACKAGE_luci-app-dae=y' 'CONFIG_PACKAGE_luci-app-quickfile=y' 'CONFIG_PACKAGE_quickfile=y' 'CONFIG_PACKAGE_luci-app-amlogic=y' 'CONFIG_PACKAGE_kmod-nft-fullcone=y' 'CONFIG_PACKAGE_kmod-mt7921u=y' 'CONFIG_PACKAGE_luci-app-nikki=y' 'CONFIG_PACKAGE_luci-app-lucky=y' 'CONFIG_PACKAGE_luci-app-ttyd=y' 'CONFIG_PACKAGE_vmlinux-btf=y' 'CONFIG_TARGET_ROOTFS_SQUASHFS=y'; do
+          for sym in 'CONFIG_TARGET_PREINIT_IP="192.168.3.1"' 'CONFIG_TARGET_PREINIT_BROADCAST="192.168.3.255"' 'CONFIG_KERNEL_DEBUG_INFO=y' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' 'CONFIG_PACKAGE_dae=y' 'CONFIG_PACKAGE_luci-app-dae=y' 'CONFIG_PACKAGE_luci-app-quickfile=y' 'CONFIG_PACKAGE_quickfile=y' 'CONFIG_PACKAGE_luci-app-amlogic=y' 'CONFIG_PACKAGE_kmod-nft-fullcone=y' 'CONFIG_PACKAGE_kmod-mt7921u=y' 'CONFIG_PACKAGE_luci-app-nikki=y' 'CONFIG_PACKAGE_luci-app-lucky=y' 'CONFIG_PACKAGE_luci-app-ttyd=y' 'CONFIG_PACKAGE_vmlinux-btf=y' 'CONFIG_TARGET_ROOTFS_SQUASHFS=y' 'CONFIG_PACKAGE_perl=y' 'CONFIG_PACKAGE_perlbase-essential=y' 'CONFIG_PACKAGE_perlbase-utf8=y' 'CONFIG_PACKAGE_perlbase-config=y' 'CONFIG_PACKAGE_perlbase-time=y'; do
             if grep -qx "$sym" .config; then echo "OK       $sym"; else echo "MISSING  $sym"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: defconfig dropped required symbols (see MISSING above)"; exit 1; }
@@ -1240,6 +1261,15 @@ jobs:
           rm -rf $(find ./bin/targets/ -type d -name "packages")
           cp -rf $(find ./bin/packages/ -type f -name "*.ipk") ./artifact/package/
           cp -rf $(find ./bin/targets/ -type f -name "*.buildinfo" -o -name "*.manifest") ./artifact/buildinfo/
+          echo "=== verify perl packages in manifest ==="
+          MANIFESTS=$(find ./bin/targets/ -type f -name "*.manifest")
+          test -n "$MANIFESTS" || { echo "ERROR: no .manifest found under bin/targets"; exit 1; }
+          echo "$MANIFESTS"
+          fail=0
+          for pkg in perl perlbase-essential perlbase-utf8 perlbase-config perlbase-time; do
+            if grep -hq "^$pkg -" $MANIFESTS; then echo "OK       $pkg in manifest"; else echo "MISSING  $pkg in manifest"; fail=1; fi
+          done
+          [ "$fail" -eq 0 ] || { echo "ERROR: manifest missing required perl packages (see MISSING above)"; exit 1; }
 
       - name: Upload buildinfo
         uses: actions/upload-artifact@v4
