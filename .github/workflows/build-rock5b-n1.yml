@@ -337,6 +337,34 @@ jobs:
           EOS
           chmod +x files/etc/uci-defaults/98-nginx-cert-san
           echo "nginx cert SAN overlay ready"
+          mkdir -p files/etc/config
+          cat > files/etc/config/nginx <<'EOS'
+
+          config main global
+          	option uci_enable 'true'
+
+          config server '_lan'
+          	list listen '443 ssl default_server'
+          	list listen '[::]:443 ssl default_server'
+          	option server_name '_lan'
+          	list include 'restrict_locally'
+          	list include 'conf.d/*.locations'
+          	option uci_manage_ssl 'self-signed'
+          	option ssl_certificate '/etc/nginx/conf.d/_lan.crt'
+          	option ssl_certificate_key '/etc/nginx/conf.d/_lan.key'
+          	option ssl_session_cache 'shared:SSL:32k'
+          	option ssl_session_timeout '64m'
+          	option access_log 'off; # logd openwrt'
+
+          config server '_lan_http'
+          	list listen '80'
+          	list listen '[::]:80'
+          	option server_name '_lan_http'
+          	list include 'restrict_locally'
+          	list include 'conf.d/*.locations'
+          	option access_log 'off; # logd openwrt'
+          EOS
+          echo "nginx http overlay ready"
           echo "Run30 overlay ready"
 
       - name: Patch python wheel glob (lowercase-normalized wheel names)
