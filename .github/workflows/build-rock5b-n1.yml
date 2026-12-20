@@ -245,7 +245,7 @@ jobs:
           grep -E '^CONFIG_DEBUG_INFO(_BTF)?=y' "$KC"
           # --- Run30 fixes: regdb signature, wifi country CN, https cert IP SAN (QuickFile) ---
           mkdir -p files/lib/firmware files/etc/uci-defaults
-          curl -fsSL -o /tmp/wireless-regdb.tar.xz https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz
+          curl -fsSL --retry 5 --retry-delay 10 --connect-timeout 30 -o /tmp/wireless-regdb.tar.xz https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz || curl -fsSL --retry 5 --retry-delay 10 --connect-timeout 30 -o /tmp/wireless-regdb.tar.xz https://www.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz
           tar -xf /tmp/wireless-regdb.tar.xz -C /tmp
           cp /tmp/wireless-regdb-2026.09.03/regulatory.db /tmp/wireless-regdb-2026.09.03/regulatory.db.p7s files/lib/firmware/
           ls -l files/lib/firmware/regulatory.db*
