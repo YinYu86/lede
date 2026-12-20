@@ -329,9 +329,10 @@ jobs:
           mkdir -p files/etc/uci-defaults
           cat > files/etc/uci-defaults/98-nginx-cert-san <<'EOS'
           #!/bin/sh
-          px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout /etc/nginx/conf.d/_lan.key -out /etc/nginx/conf.d/_lan.crt -subj "/CN=OpenWrt" -alt "IP:192.168.3.1,IP:192.168.1.1,DNS:OpenWrt,DNS:lede" 2>/dev/null || px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout /etc/nginx/conf.d/_lan.key -out /etc/nginx/conf.d/_lan.crt -subj "/CN=OpenWrt"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout /etc/nginx/conf.d/_lan.key -out /etc/nginx/conf.d/_lan.crt -days 3650 -nodes -subj "/C=CN/ST=Somewhere/L=Unknown/O=OpenWrt/CN=OpenWrt" -addext "subjectAltName=IP:192.168.3.1,IP:192.168.1.1,DNS:OpenWrt,DNS:lede"
           uci -q delete nginx._lan.uci_manage_ssl
           uci -q commit nginx
+          /etc/init.d/nginx restart 2>/dev/null
           exit 0
           EOS
           chmod +x files/etc/uci-defaults/98-nginx-cert-san
