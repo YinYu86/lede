@@ -326,6 +326,16 @@ jobs:
           Subsystem sftp /usr/libexec/sftp-server
           EOS
           echo "openssh compat overlay ready"
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/98-nginx-cert-san <<'EOS'
+          #!/bin/sh
+          px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout /etc/nginx/conf.d/_lan.key -out /etc/nginx/conf.d/_lan.crt -subj "/CN=OpenWrt" -alt "IP:192.168.3.1,IP:192.168.1.1,DNS:OpenWrt,DNS:lede" 2>/dev/null || px5g selfsigned -der -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -keyout /etc/nginx/conf.d/_lan.key -out /etc/nginx/conf.d/_lan.crt -subj "/CN=OpenWrt"
+          uci -q delete nginx._lan.uci_manage_ssl
+          uci -q commit nginx
+          exit 0
+          EOS
+          chmod +x files/etc/uci-defaults/98-nginx-cert-san
+          echo "nginx cert SAN overlay ready"
           echo "Run30 overlay ready"
 
       - name: Patch python wheel glob (lowercase-normalized wheel names)
