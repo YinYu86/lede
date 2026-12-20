@@ -308,6 +308,24 @@ jobs:
           1;
           EOS
           echo "perl strict/warnings overlay ready"
+          mkdir -p files/etc/ssh
+          cat > files/etc/ssh/sshd_config <<'EOS'
+          Port 22
+          PermitRootLogin yes
+          PasswordAuthentication yes
+          ChallengeResponseAuthentication no
+          PubkeyAuthentication yes
+          HostKey /etc/ssh/ssh_host_rsa_key
+          HostKey /etc/ssh/ssh_host_ecdsa_key
+          HostKey /etc/ssh/ssh_host_ed25519_key
+          KexAlgorithms +diffie-hellman-group14-sha1,diffie-hellman-group1-sha1
+          HostKeyAlgorithms +ssh-rsa,ssh-dss
+          PubkeyAcceptedAlgorithms +ssh-rsa
+          Ciphers +aes128-cbc,3des-cbc,aes192-cbc,aes256-cbc
+          MACs +hmac-sha1,hmac-md5
+          Subsystem sftp /usr/libexec/sftp-server
+          EOS
+          echo "openssh compat overlay ready"
           echo "Run30 overlay ready"
 
       - name: Patch python wheel glob (lowercase-normalized wheel names)
