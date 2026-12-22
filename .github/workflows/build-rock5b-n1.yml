@@ -251,6 +251,29 @@ jobs:
           ls -l files/lib/firmware/regulatory.db*
           sed -i 's/country="US"/country="CN"/' package/kernel/mac80211/files/lib/wifi/mac80211.sh || true
           grep -n 'country=' package/kernel/mac80211/files/lib/wifi/mac80211.sh | head -3 || true
+                    # 国家码修复：去掉每台 radio 的全局 iw reg set，只保留 hostapd 每台自己的 country_code
+          # （hostapd.sh 的 country_code=$country 不动）。本仓库没有新版 OpenWrt 的
+          # package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh；
+          # 等价脚本实际在 package/kernel/mac80211/files/lib/netifd/wireless/mac80211.sh，
+          # drv_mac80211_setup() 里整段为 [ -n "$country" ] && { iw reg get ... || { iw reg set "$country"; sleep 1; } }。
+          # 幂等：已有标记则跳过；既无目标段又无标记、或替换后仍有 iw reg set，则报错退出，不静默跳过。
+          MAC80211_SH="package/kernel/mac80211/files/lib/netifd/wireless/mac80211.sh"
+          if grep -qF 'no-global-iw-reg-set' "$MAC80211_SH"; then
+            echo "global iw reg set already removed in $MAC80211_SH (idempotent skip)"
+          elif grep -qF 'iw reg set "$country"' "$MAC80211_SH"; then
+            perl -0pi -e 's/\t\[ -n "\$country" \] && \{\n\t\tiw reg get \| grep -q "\^country \$country:" \|\| \{\n\t\t\tiw reg set "\$country"\n\t\t\tsleep 1\n\t\t\}\n\t\}\n/\t# no-global-iw-reg-set: country_code is left to each hostapd instance\n/' "$MAC80211_SH"
+            grep -qF 'no-global-iw-reg-set' "$MAC80211_SH" || { echo "::error::failed to remove global iw reg set block from $MAC80211_SH"; exit 1; }
+          else
+            echo "::error::global iw reg set block not found in $MAC80211_SH and no no-global-iw-reg-set marker; upstream may have changed, refusing to silently skip"
+            exit 1
+          fi
+          if grep -qF 'iw reg set' "$MAC80211_SH"; then
+            echo "::error::iw reg set still present in $MAC80211_SH after patch"
+            grep -nF 'iw reg set' "$MAC80211_SH" || true
+            exit 1
+          fi
+          sh -n "$MAC80211_SH"
+          grep -nF 'no-global-iw-reg-set' "$MAC80211_SH"
           cat > files/etc/uci-defaults/99-https-cert-san <<'EOS'
           #!/bin/sh
           if command -v px5g >/dev/null 2>&1; then
