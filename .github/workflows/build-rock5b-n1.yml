@@ -271,30 +271,97 @@ jobs:
           cat > files/etc/init.d/wifi-autodetect <<'EOS'
           #!/bin/sh /etc/rc.common
           START=19
-          set_country_enabled() {
+          # Existing /etc/config/wireless with wifi-device sections is never
+          # regenerated or overwritten (user SSID/encryption/channel kept).
+          # Only missing radios are appended; whole-file generation happens
+          # only when the config is missing or empty.
+          count_phys() {
+            ls /sys/class/ieee80211/ 2>/dev/null | wc -l | tr -d ' '
+          }
+          count_radios() {
+            grep -cE '^[[:space:]]*config[[:space:]]+wifi-device([[:space:]]|$)' /etc/config/wireless 2>/dev/null || true
+          }
+          phy_known() {
+            local phy="$1" path mac
+            grep -Eq "^[[:space:]]*option[[:space:]]+phy[[:space:]]+['\"]?$phy['\"]?([[:space:]]|$)" /etc/config/wireless && return 0
+            path=$(readlink -f "/sys/class/ieee80211/$phy/device" 2>/dev/null)
+            path=${path#/sys/devices/}
+            [ -n "$path" ] && grep -Fq "$path" /etc/config/wireless && return 0
+            mac=$(cat "/sys/class/ieee80211/$phy/macaddress" 2>/dev/null)
+            [ -n "$mac" ] && grep -Fiq "$mac" /etc/config/wireless && return 0
+            return 1
+          }
+          append_missing_radios() {
+            local phys radios phy path idx appended=0
+            phys=$(count_phys)
+            radios=$(count_radios)
+            if [ "$phys" -le "$radios" ]; then
+              logger -t wifi-autodetect "skip: phys=$phys radios=$radios, existing wireless config kept as-is"
+              return 0
+            fi
+            for phy in $(ls /sys/class/ieee80211/ 2>/dev/null); do
+              phy_known "$phy" && continue
+              idx=0
+              while grep -Eq "^[[:space:]]*config[[:space:]]+(wifi-device|wifi-iface)[[:space:]]+['\"]?(radio$idx|default_radio$idx)['\"]?" /etc/config/wireless; do
+                idx=$((idx+1))
+              done
+              path=$(readlink -f "/sys/class/ieee80211/$phy/device" 2>/dev/null)
+              path=${path#/sys/devices/}
+              {
+                echo ""
+                echo "config wifi-device 'radio$idx'"
+                echo "        option type 'mac80211'"
+                if [ -n "$path" ]; then
+                  echo "        option path '$path'"
+                else
+                  echo "        option phy '$phy'"
+                fi
+                echo "        option channel 'auto'"
+                echo "        option country 'CN'"
+                echo "        option disabled '0'"
+                echo ""
+                echo "config wifi-iface 'default_radio$idx'"
+                echo "        option device 'radio$idx'"
+                echo "        option network 'lan'"
+                echo "        option mode 'ap'"
+                echo "        option ssid 'OpenWrt'"
+                echo "        option encryption 'none'"
+              } >> /etc/config/wireless
+              appended=$((appended+1))
+              logger -t wifi-autodetect "append: added default radio$idx for $phy (country=CN disabled=0), existing sections untouched"
+            done
+            if [ "$appended" -gt 0 ]; then
+              CHANGED=1
+            else
+              logger -t wifi-autodetect "skip: phys=$phys radios=$radios but all phys already referenced, existing wireless config kept as-is"
+            fi
+          }
+          generate_wireless() {
+            logger -t wifi-autodetect "generate: /etc/config/wireless missing or empty, generating default config"
+            wifi config
             for dev in $(uci -q show wireless | grep '=wifi-device' | cut -d. -f2 | cut -d= -f1); do
               uci -q set wireless.$dev.country='CN'
               uci -q set wireless.$dev.disabled='0'
               logger -t wifi-autodetect "set wireless.$dev country=CN disabled=0"
             done
             uci -q commit wireless
+            CHANGED=1
           }
-          regen_wireless() {
-            [ -s /etc/config/wireless ] && cp /etc/config/wireless /etc/config/wireless.bak
-            rm -f /etc/config/wireless
-            wifi config
-            set_country_enabled
+          ensure_wireless() {
+            CHANGED=0
+            if [ ! -s /etc/config/wireless ]; then
+            generate_wireless
+            else
+            append_missing_radios
+            fi
           }
           delayed_check() {
             sleep 10
-            local phys=$(ls /sys/class/ieee80211/ 2>/dev/null | wc -l)
-            local radios=$(uci -q show wireless | grep -c '=wifi-device')
-            logger -t wifi-autodetect "delayed check: phys=$phys radios=$radios"
-            if [ ! -s /etc/config/wireless ] || [ "$phys" -ne "$radios" ]; then
-              logger -t wifi-autodetect "delayed check: phys/radios mismatch, regenerating wireless config"
-              regen_wireless
-              sed -i "s/option disabled '1'/option disabled '0'/" /etc/config/wireless 2>/dev/null
-              logger -t wifi-autodetect "delayed check: wifi reload after regen"
+            ensure_wireless
+            CHANGED=${CHANGED:-0}
+            logger -t wifi-autodetect "delayed check: changed=$CHANGED"
+            if [ "$CHANGED" = "1" ]; then
+              logger -t wifi-autodetect "delayed check: config appended/generated, wifi reload"
               wifi reload
             elif ! iw dev 2>/dev/null | grep -q 'type AP'; then
               logger -t wifi-autodetect "delayed check: no AP interface in iw dev, wifi reload once"
@@ -304,14 +371,9 @@ jobs:
             fi
           }
           boot() {
-            local phys=$(ls /sys/class/ieee80211/ 2>/dev/null | wc -l)
-            local radios=$(uci -q show wireless | grep -c '=wifi-device')
-            logger -t wifi-autodetect "boot: phys=$phys radios=$radios"
-            if [ ! -s /etc/config/wireless ] || [ "$phys" -ne "$radios" ]; then
-              logger -t wifi-autodetect "boot: regenerating wireless config"
-              regen_wireless
-            fi
-            sed -i "s/option disabled '1'/option disabled '0'/" /etc/config/wireless 2>/dev/null
+            ensure_wireless
+            CHANGED=${CHANGED:-0}
+            logger -t wifi-autodetect "boot: changed=$CHANGED"
             delayed_check &
             logger -t wifi-autodetect "delayed check started in background (sleep 10)"
           }
@@ -1214,6 +1276,7 @@ jobs:
           echo 'CONFIG_PACKAGE_perlbase-utf8=y' >> .config
           echo 'CONFIG_PACKAGE_perlbase-config=y' >> .config
           echo 'CONFIG_PACKAGE_perlbase-time=y' >> .config
+          echo 'CONFIG_PACKAGE_horst=y' >> .config
           make defconfig
           echo "=== target check ==="
           grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE|DEVICE)' .config || true
