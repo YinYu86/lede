@@ -522,6 +522,47 @@ jobs:
           }
           EOS
           echo "dae config overlay ready"
+          # LAN fallback 192.168.3.1 in config_generate (sed + grep assert)
+          sed -i 's/192\.168\.1\.1/192.168.3.1/g' package/base-files/files/bin/config_generate
+          grep -q '192.168.3.1' package/base-files/files/bin/config_generate
+          ! grep -q '192.168.1.1' package/base-files/files/bin/config_generate
+          mkdir -p files/etc/config files/etc/uci-defaults
+          cat > files/etc/config/ttyd <<'EOS'
+          config ttyd
+          	option interface '@lan'
+          	option port '7681'
+          	option command '/bin/login -f root'
+          EOS
+          cat > files/etc/uci-defaults/99-hostname-rootpw <<'EOS'
+          #!/bin/sh
+          uci set system.@system[0].hostname='RK3588'
+          uci commit system
+          echo 'root:root' | chpasswd
+          rm -f /etc/ssh/ssh_host_*_key*
+          ssh-keygen -A
+          exit 0
+          EOS
+          chmod +x files/etc/uci-defaults/99-hostname-rootpw
+          # wifi-autodetect: append per-phy, no count gate + per-card 15s check reload (overwrites earlier heredoc)
+          cat > files/etc/init.d/wifi-autodetect <<'EOS'
+          #!/bin/sh /etc/rc.common
+          START=19
+          start() {
+          	# append per-phy, no count gate; never regen existing config
+          	for phy in $(ls /sys/class/ieee80211/ 2>/dev/null); do
+          		path=$(readlink -f /sys/class/ieee80211/$phy/device)
+          		grep -q "$path" /etc/config/wireless 2>/dev/null || wifi config >> /etc/config/wireless
+          	done
+          	# per-card delayed check: reload if any enabled radio has no AP iface
+          	(sleep 15
+          	 for r in $(uci show wireless | sed -n "s/^wireless\.\(radio[0-9]*\)=wifi-device/\1/p"); do
+          		[ "$(uci -q get wireless.$r.disabled)" = "1" ] && continue
+          		phy=$(uci -q get wireless.$r.phy)
+          		iw dev 2>/dev/null | grep -q "phy#$phy" || wifi reload "$r"
+          	 done) &
+          }
+          EOS
+          chmod +x files/etc/init.d/wifi-autodetect
           echo "Run30 overlay ready"
 
       - name: Patch python wheel glob (lowercase-normalized wheel names)
@@ -1359,6 +1400,9 @@ jobs:
           echo 'CONFIG_PACKAGE_perlbase-config=y' >> .config
           echo 'CONFIG_PACKAGE_perlbase-time=y' >> .config
           echo 'CONFIG_PACKAGE_horst=y' >> .config
+          echo 'CONFIG_PACKAGE_perlbase-xsloader=y' >> .config
+          echo 'CONFIG_PACKAGE_perl-http-date=y' >> .config
+          echo 'CONFIG_PACKAGE_perlbase-getopt=y' >> .config
           make defconfig
           echo "=== target check ==="
           grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE|DEVICE)' .config || true
@@ -1368,10 +1412,20 @@ jobs:
           # 当场 exit 1（构建刚开始就失败，不再白等三个半小时）。
           echo "=== verify must-have symbols survived defconfig ==="
           fail=0
-          for sym in 'CONFIG_TARGET_PREINIT_IP="192.168.3.1"' 'CONFIG_TARGET_PREINIT_BROADCAST="192.168.3.255"' 'CONFIG_KERNEL_DEBUG_INFO=y' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' 'CONFIG_PACKAGE_dae=y' 'CONFIG_PACKAGE_luci-app-dae=y' 'CONFIG_PACKAGE_luci-app-quickfile=y' 'CONFIG_PACKAGE_quickfile=y' 'CONFIG_PACKAGE_luci-app-amlogic=y' 'CONFIG_PACKAGE_kmod-nft-fullcone=y' 'CONFIG_PACKAGE_kmod-mt7921u=y' 'CONFIG_PACKAGE_luci-app-nikki=y' 'CONFIG_PACKAGE_luci-app-lucky=y' 'CONFIG_PACKAGE_luci-app-ttyd=y' 'CONFIG_PACKAGE_vmlinux-btf=y' 'CONFIG_TARGET_ROOTFS_SQUASHFS=y' 'CONFIG_PACKAGE_perl=y' 'CONFIG_PACKAGE_perlbase-essential=y' 'CONFIG_PACKAGE_perlbase-utf8=y' 'CONFIG_PACKAGE_perlbase-config=y' 'CONFIG_PACKAGE_perlbase-time=y'; do
+          for sym in 'CONFIG_TARGET_PREINIT_IP="192.168.3.1"' 'CONFIG_TARGET_PREINIT_BROADCAST="192.168.3.255"' 'CONFIG_KERNEL_DEBUG_INFO=y' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' 'CONFIG_PACKAGE_dae=y' 'CONFIG_PACKAGE_perlbase-xsloader=y' 'CONFIG_PACKAGE_perl-http-date=y' 'CONFIG_PACKAGE_perlbase-getopt=y' 'CONFIG_PACKAGE_luci-app-dae=y' 'CONFIG_PACKAGE_luci-app-quickfile=y' 'CONFIG_PACKAGE_quickfile=y' 'CONFIG_PACKAGE_luci-app-amlogic=y' 'CONFIG_PACKAGE_kmod-nft-fullcone=y' 'CONFIG_PACKAGE_kmod-mt7921u=y' 'CONFIG_PACKAGE_luci-app-nikki=y' 'CONFIG_PACKAGE_luci-app-lucky=y' 'CONFIG_PACKAGE_luci-app-ttyd=y' 'CONFIG_PACKAGE_vmlinux-btf=y' 'CONFIG_TARGET_ROOTFS_SQUASHFS=y' 'CONFIG_PACKAGE_perl=y' 'CONFIG_PACKAGE_perlbase-essential=y' 'CONFIG_PACKAGE_perlbase-utf8=y' 'CONFIG_PACKAGE_perlbase-config=y' 'CONFIG_PACKAGE_perlbase-time=y'; do
             if grep -qx "$sym" .config; then echo "OK       $sym"; else echo "MISSING  $sym"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: defconfig dropped required symbols (see MISSING above)"; exit 1; }
+          # overlay/LAN asserts: ttyd, hostname, 192.168.3.1, dae minimal config kept (UCI enabled stays 0), no shortcut-fe/passwall/ssr-plus
+          grep -q "option interface '@lan'" files/etc/config/ttyd
+          grep -q "option port '7681'" files/etc/config/ttyd
+          grep -q "option command '/bin/login -f root'" files/etc/config/ttyd
+          grep -q "hostname='RK3588'" files/etc/uci-defaults/99-hostname-rootpw
+          grep -q '192.168.3.1' package/base-files/files/bin/config_generate
+          test -s files/etc/dae/config.dae
+          grep -q 'append per-phy, no count gate' files/etc/init.d/wifi-autodetect
+          grep -q 'sleep 15' files/etc/init.d/wifi-autodetect
+          ! grep -Eq '^CONFIG_PACKAGE_(shortcut-fe|luci-app-passwall|luci-app-passwall2|luci-app-ssr-plus)=y' .config
 
       - name: Cache ccache and downloads
         uses: actions/cache@v4
