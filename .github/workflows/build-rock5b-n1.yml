@@ -556,6 +556,20 @@ jobs:
           exit 0
           EOS
           chmod +x files/etc/uci-defaults/99-wan-eth1
+                    # nikki GeoX database update URLs (MetaCubeX/meta-rules-dat release branch)
+          cat > files/etc/uci-defaults/99-nikki-geox <<'EOS'
+          #!/bin/sh
+          uci -q get nikki.mixin >/dev/null 2>&1 || exit 0
+          uci set nikki.mixin.geosite_url='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat'
+          uci set nikki.mixin.geoip_dat_url='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geoip.dat'
+          uci set nikki.mixin.geoip_mmdb_url='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb'
+          uci set nikki.mixin.geox_auto_update='1'
+          uci set nikki.mixin.geox_update_interval='24'
+          uci commit nikki
+          exit 0
+          EOS
+          chmod 755 files/etc/uci-defaults/99-nikki-geox
+          echo "nikki geox overlay ready"
           echo "wan eth1 first-boot overlay ready"
           # wifi-autodetect: append per-phy, no count gate + per-card 15s check reload (overwrites earlier heredoc)
           cat > files/etc/init.d/wifi-autodetect <<'EOS'
@@ -1433,6 +1447,12 @@ jobs:
           # overlay/LAN asserts: ttyd, hostname, 192.168.3.1, dae minimal config kept (UCI enabled stays 0), no shortcut-fe/passwall/ssr-plus
           grep -q "option interface '@lan'" files/etc/config/ttyd
           grep -q "option port '7681'" files/etc/config/ttyd
+          test -x files/etc/uci-defaults/99-nikki-geox
+          stat -c %a files/etc/uci-defaults/99-nikki-geox | grep -qx '755'
+          grep -q "nikki.mixin.geosite_url='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat'" files/etc/uci-defaults/99-nikki-geox
+          grep -q "nikki.mixin.geoip_dat_url='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geoip.dat'" files/etc/uci-defaults/99-nikki-geox
+          grep -q "nikki.mixin.geoip_mmdb_url='https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb'" files/etc/uci-defaults/99-nikki-geox
+          grep -q "nikki.mixin.geox_auto_update='1'" files/etc/uci-defaults/99-nikki-geox
           grep -q "option command '/bin/login -f root'" files/etc/config/ttyd
           grep -q "hostname='RK3588'" files/etc/uci-defaults/99-hostname-rootpw
           grep -q '192.168.3.1' package/base-files/files/bin/config_generate
