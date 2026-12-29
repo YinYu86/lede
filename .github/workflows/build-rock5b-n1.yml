@@ -411,16 +411,11 @@ jobs:
           Port 22
           PermitRootLogin yes
           PasswordAuthentication yes
-          ChallengeResponseAuthentication no
+          KbdInteractiveAuthentication no
           PubkeyAuthentication yes
           HostKey /etc/ssh/ssh_host_rsa_key
           HostKey /etc/ssh/ssh_host_ecdsa_key
           HostKey /etc/ssh/ssh_host_ed25519_key
-          KexAlgorithms +diffie-hellman-group14-sha1,diffie-hellman-group1-sha1
-          HostKeyAlgorithms +ssh-rsa,ssh-dss
-          PubkeyAcceptedAlgorithms +ssh-rsa
-          Ciphers +aes128-cbc,3des-cbc,aes192-cbc,aes256-cbc
-          MACs +hmac-sha1,hmac-md5
           Subsystem sftp /usr/libexec/sftp-server
           EOS
           echo "openssh compat overlay ready"
@@ -513,14 +508,15 @@ jobs:
 
           routing {
               pname(NetworkManager) -> direct
+              domain(geosite:cn) -> direct
               dip(224.0.0.0/3, 'ff00::/8') -> direct
               dip(geoip:private) -> direct
               l4proto(udp) && dport(443) -> block
               dip(geoip:cn) -> direct
-              domain(geosite:cn) -> direct
               fallback: my_group
           }
           EOS
+          chmod 600 files/etc/dae/config.dae
           echo "dae config overlay ready"
           # LAN fallback 192.168.3.1 in config_generate (sed + grep assert)
           sed -i 's/192\.168\.1\.1/192.168.3.1/g' package/base-files/files/bin/config_generate
@@ -539,10 +535,28 @@ jobs:
           uci commit system
           echo 'root:root' | chpasswd
           rm -f /etc/ssh/ssh_host_*_key*
-          ssh-keygen -A
+          for t in rsa ecdsa ed25519; do ssh-keygen -t $t -f /etc/ssh/ssh_host_${t}_key -N ''; done
+          chmod 600 /etc/ssh/ssh_host_*_key
+          /etc/init.d/sshd enable 2>/dev/null || true
+          /etc/init.d/sshd restart 2>/dev/null || /etc/init.d/sshd start 2>/dev/null || true
           exit 0
           EOS
           chmod +x files/etc/uci-defaults/99-hostname-rootpw
+          cat > files/etc/uci-defaults/99-wan-eth1 <<'EOS'
+          #!/bin/sh
+          if [ -e /sys/class/net/eth1 ]; then
+            uci -q get network.wan >/dev/null || uci set network.wan=interface
+            if [ "$(uci -q get network.wan.device)" != "eth1" ]; then
+              uci set network.wan.device='eth1'
+              uci set network.wan.proto='dhcp'
+              uci commit network
+              /etc/init.d/network restart 2>/dev/null || true
+            fi
+          fi
+          exit 0
+          EOS
+          chmod +x files/etc/uci-defaults/99-wan-eth1
+          echo "wan eth1 first-boot overlay ready"
           # wifi-autodetect: append per-phy, no count gate + per-card 15s check reload (overwrites earlier heredoc)
           cat > files/etc/init.d/wifi-autodetect <<'EOS'
           #!/bin/sh /etc/rc.common
@@ -1423,6 +1437,13 @@ jobs:
           grep -q "hostname='RK3588'" files/etc/uci-defaults/99-hostname-rootpw
           grep -q '192.168.3.1' package/base-files/files/bin/config_generate
           test -s files/etc/dae/config.dae
+          [ "$(stat -c %a files/etc/dae/config.dae)" = "600" ]
+          [ "$(grep -n 'domain(geosite:cn)' files/etc/dae/config.dae | cut -d: -f1)" -lt "$(grep -n 'dip(geoip:cn)' files/etc/dae/config.dae | cut -d: -f1)" ]
+          grep -q 'for t in rsa ecdsa ed25519' files/etc/uci-defaults/99-hostname-rootpw
+          grep -q '/etc/init.d/sshd restart' files/etc/uci-defaults/99-hostname-rootpw
+          test -x files/etc/uci-defaults/99-wan-eth1
+          grep -q "network.wan.device='eth1'" files/etc/uci-defaults/99-wan-eth1
+          ! grep -Eq 'KexAlgorithms|HostKeyAlgorithms|PubkeyAcceptedAlgorithms|^Ciphers|^MACs' files/etc/ssh/sshd_config
           grep -q 'append per-phy, no count gate' files/etc/init.d/wifi-autodetect
           grep -q 'sleep 15' files/etc/init.d/wifi-autodetect
           ! grep -Eq '^CONFIG_PACKAGE_(shortcut-fe|luci-app-passwall|luci-app-passwall2|luci-app-ssr-plus)=y' .config
@@ -1433,9 +1454,9 @@ jobs:
           path: |
             ~/.ccache
             dl
-          key: lede-${{ matrix.device }}-${{ hashFiles('configs/rock5b.config') }}-${{ github.run_id }}
+          key: lede-v2-${{ matrix.device }}-${{ hashFiles('configs/rock5b.config') }}-${{ github.run_id }}
           restore-keys: |
-            lede-${{ matrix.device }}-
+            lede-v2-${{ matrix.device }}-
 
       - name: Download packages
         run: make download -j16
@@ -1465,10 +1486,19 @@ jobs:
           test -n "$MANIFESTS" || { echo "ERROR: no .manifest found under bin/targets"; exit 1; }
           echo "$MANIFESTS"
           fail=0
-          for pkg in perl perlbase-essential perlbase-utf8 perlbase-config perlbase-time; do
+          for pkg in perl perlbase-essential perlbase-utf8 perlbase-config perlbase-time perlbase-xsloader perl-http-date perlbase-getopt; do
             if grep -hq "^$pkg -" $MANIFESTS; then echo "OK       $pkg in manifest"; else echo "MISSING  $pkg in manifest"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: manifest missing required perl packages (see MISSING above)"; exit 1; }
+          echo "=== verify perl files in rootfs ==="
+          ROOTFS=$(find ./build_dir -maxdepth 4 -type d -name 'root-*' | head -n 1)
+          test -n "$ROOTFS" || { echo "ERROR: rootfs dir not found under build_dir"; exit 1; }
+          echo "rootfs: $ROOTFS"
+          fail=0
+          for f in usr/bin/perl usr/lib/perl5/*/strict.pm usr/lib/perl5/*/warnings.pm usr/lib/perl5/*/utf8.pm usr/lib/perl5/*/Config.pm usr/lib/perl5/*/Time/HiRes.pm usr/lib/perl5/*/XSLoader.pm usr/lib/perl5/*/HTTP/Date.pm usr/lib/perl5/*/Getopt/Long.pm; do
+            if ls "$ROOTFS"/$f >/dev/null 2>&1; then echo "OK       $f in rootfs"; else echo "MISSING  $f in rootfs"; fail=1; fi
+          done
+          [ "$fail" -eq 0 ] || { echo "ERROR: rootfs missing required perl files (see MISSING above)"; exit 1; }
 
       - name: Upload buildinfo
         uses: actions/upload-artifact@v4
