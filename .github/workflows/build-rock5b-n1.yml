@@ -1451,10 +1451,10 @@ jobs:
           echo "=== verify must-have symbols survived defconfig ==="
           fail=0
           for sym in 'CONFIG_TARGET_PREINIT_IP="192.168.3.1"' 'CONFIG_TARGET_PREINIT_BROADCAST="192.168.3.255"' 'CONFIG_KERNEL_DEBUG_INFO=y' 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' 'CONFIG_PACKAGE_dae=y' 'CONFIG_PACKAGE_perlbase-xsloader=y' 'CONFIG_PACKAGE_perl-http-date=y' 'CONFIG_PACKAGE_perlbase-getopt=y' 'CONFIG_PACKAGE_luci-app-dae=y' 'CONFIG_PACKAGE_luci-app-quickfile=y' 'CONFIG_PACKAGE_quickfile=y' 'CONFIG_PACKAGE_luci-app-amlogic=y' 'CONFIG_PACKAGE_kmod-nft-fullcone=y' 'CONFIG_PACKAGE_kmod-mt7921u=y' 'CONFIG_PACKAGE_luci-app-nikki=y' 'CONFIG_PACKAGE_luci-app-lucky=y' 'CONFIG_PACKAGE_luci-app-ttyd=y' 'CONFIG_PACKAGE_vmlinux-btf=y' 'CONFIG_TARGET_ROOTFS_SQUASHFS=y' 'CONFIG_PACKAGE_perl=y' 'CONFIG_PACKAGE_perlbase-essential=y' 'CONFIG_PACKAGE_perlbase-utf8=y' 'CONFIG_PACKAGE_perlbase-config=y' 'CONFIG_PACKAGE_perlbase-time=y' 'CONFIG_PACKAGE_perlbase-file=y'; do
-            if grep -qx "$sym" .config; then echo "OK       $sym"; else echo "MISSING  $sym"; fail=1; fi
+            if grep -qxF "$sym" .config; then echo "OK       $sym"; else echo "MISSING  $sym"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: defconfig dropped required symbols (see MISSING above)"; exit 1; }
-          # overlay/LAN asserts: ttyd, hostname, 192.168.3.1, dae minimal config kept (UCI enabled stays 0), no shortcut-fe/passwall/ssr-plus
+          set -x # overlay/LAN asserts: ttyd, hostname, 192.168.3.1, dae minimal config kept (UCI enabled stays 0), no shortcut-fe/passwall/ssr-plus
           grep -q "option interface '@lan'" files/etc/config/ttyd
           grep -q "option port '7681'" files/etc/config/ttyd
           test -x files/etc/uci-defaults/99-nikki-geox
