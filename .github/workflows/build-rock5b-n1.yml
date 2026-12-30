@@ -340,7 +340,7 @@ jobs:
                   echo "        option phy '$phy'"
                 fi
                 echo "        option channel 'auto'"
-                echo "        option country 'CN'"
+                echo "        option country 'AU'"
                 echo "        option disabled '0'"
                 echo ""
                 echo "config wifi-iface 'default_radio$idx'"
@@ -348,10 +348,11 @@ jobs:
                 echo "        option network 'lan'"
                 echo "        option mode 'ap'"
                 echo "        option ssid 'OpenWrt'"
-                echo "        option encryption 'none'"
+                echo "        option encryption 'psk2'"
+                echo "        option key '12345678'"
               } >> /etc/config/wireless
               appended=$((appended+1))
-              logger -t wifi-autodetect "append: added default radio$idx for $phy (country=CN disabled=0), existing sections untouched"
+              logger -t wifi-autodetect "append: added default radio$idx for $phy (country=AU disabled=0), existing sections untouched"
             done
             if [ "$appended" -gt 0 ]; then
               CHANGED=1
@@ -363,9 +364,14 @@ jobs:
             logger -t wifi-autodetect "generate: /etc/config/wireless missing or empty, generating default config"
             wifi config
             for dev in $(uci -q show wireless | grep '=wifi-device' | cut -d. -f2 | cut -d= -f1); do
-              uci -q set wireless.$dev.country='CN'
+              uci -q set wireless.$dev.country='AU'
               uci -q set wireless.$dev.disabled='0'
-              logger -t wifi-autodetect "set wireless.$dev country=CN disabled=0"
+              logger -t wifi-autodetect "set wireless.$dev country=AU disabled=0"
+                done
+                for iface in $(uci -q show wireless | grep '=wifi-iface' | cut -d. -f2 | cut -d= -f1); do
+                  uci -q set wireless.$iface.encryption='psk2'
+                  uci -q set wireless.$iface.key='12345678'
+                  logger -t wifi-autodetect "set wireless.$iface encryption=psk2"
             done
             uci -q commit wireless
             CHANGED=1
@@ -1431,6 +1437,10 @@ jobs:
           echo 'CONFIG_PACKAGE_perlbase-xsloader=y' >> .config
           echo 'CONFIG_PACKAGE_perl-http-date=y' >> .config
           echo 'CONFIG_PACKAGE_perlbase-getopt=y' >> .config
+          # File::Glob (File/Glob.pm) is in perlbase-file; no perlbase-file-glob symbol exists.
+          echo 'CONFIG_PACKAGE_perlbase-file=y' >> .config
+          # coremark: 16 threads (was 8 in rock5b.config; no-op where symbol absent).
+          sed -i 's/^CONFIG_COREMARK_NUMBER_OF_THREADS=.*/CONFIG_COREMARK_NUMBER_OF_THREADS=16/' .config
           make defconfig
           echo "=== target check ==="
           grep -E '^CONFIG_TARGET_(BOARD|SUBTARGET|PROFILE|DEVICE)' .config || true
@@ -1466,6 +1476,13 @@ jobs:
           ! grep -Eq 'KexAlgorithms|HostKeyAlgorithms|PubkeyAcceptedAlgorithms|^Ciphers|^MACs' files/etc/ssh/sshd_config
           grep -q 'append per-phy, no count gate' files/etc/init.d/wifi-autodetect
           grep -q 'sleep 15' files/etc/init.d/wifi-autodetect
+          grep -q "country 'AU'" files/etc/init.d/wifi-autodetect
+          grep -q "country='AU'" files/etc/init.d/wifi-autodetect
+          grep -q "option encryption 'psk2'" files/etc/init.d/wifi-autodetect
+          grep -q "encryption='psk2'" files/etc/init.d/wifi-autodetect
+          grep -q 'option key' files/etc/init.d/wifi-autodetect
+          ! grep -Eq "country(=| )'CN'|encryption 'none'" files/etc/init.d/wifi-autodetect
+          if grep -qx 'CONFIG_PACKAGE_coremark=y' .config; then grep -qx 'CONFIG_COREMARK_NUMBER_OF_THREADS=16' .config; fi
           ! grep -Eq '^CONFIG_PACKAGE_(shortcut-fe|luci-app-passwall|luci-app-passwall2|luci-app-ssr-plus)=y' .config
 
       - name: Cache ccache and downloads
@@ -1506,7 +1523,7 @@ jobs:
           test -n "$MANIFESTS" || { echo "ERROR: no .manifest found under bin/targets"; exit 1; }
           echo "$MANIFESTS"
           fail=0
-          for pkg in perl perlbase-essential perlbase-utf8 perlbase-config perlbase-time perlbase-xsloader perl-http-date perlbase-getopt; do
+          for pkg in perl perlbase-essential perlbase-utf8 perlbase-config perlbase-time perlbase-xsloader perl-http-date perlbase-getopt perlbase-file; do
             if grep -hq "^$pkg -" $MANIFESTS; then echo "OK       $pkg in manifest"; else echo "MISSING  $pkg in manifest"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: manifest missing required perl packages (see MISSING above)"; exit 1; }
@@ -1515,7 +1532,7 @@ jobs:
           test -n "$ROOTFS" || { echo "ERROR: rootfs dir not found under build_dir"; exit 1; }
           echo "rootfs: $ROOTFS"
           fail=0
-          for f in usr/bin/perl usr/lib/perl5/*/strict.pm usr/lib/perl5/*/warnings.pm usr/lib/perl5/*/utf8.pm usr/lib/perl5/*/Config.pm usr/lib/perl5/*/Time/HiRes.pm usr/lib/perl5/*/XSLoader.pm usr/lib/perl5/*/HTTP/Date.pm usr/lib/perl5/*/Getopt/Long.pm; do
+          for f in usr/bin/perl usr/lib/perl5/*/strict.pm usr/lib/perl5/*/warnings.pm usr/lib/perl5/*/utf8.pm usr/lib/perl5/*/Config.pm usr/lib/perl5/*/Time/HiRes.pm usr/lib/perl5/*/XSLoader.pm usr/lib/perl5/*/HTTP/Date.pm usr/lib/perl5/*/Getopt/Long.pm usr/lib/perl5/*/File/Glob.pm; do
             if ls "$ROOTFS"/$f >/dev/null 2>&1; then echo "OK       $f in rootfs"; else echo "MISSING  $f in rootfs"; fail=1; fi
           done
           [ "$fail" -eq 0 ] || { echo "ERROR: rootfs missing required perl files (see MISSING above)"; exit 1; }
